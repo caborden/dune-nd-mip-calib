@@ -54,7 +54,7 @@ def automatic_bounds(source, file_id, margin):
     return {axis:[float(low[i]),float(high[i])] for i,axis in enumerate('xyz')}, 'stored outer detector bounds'
 
 
-def segment_sample(source_path, out, sample_id, config):
+def segment_sample(source_path, out, sample_id, config, observer=None):
     audit = Counter()
     with h5py.File(source_path, 'r') as source:
         if source.attrs.get('schema_version') != '2.0' or source.attrs.get('status') != 'complete':
@@ -111,7 +111,8 @@ def segment_sample(source_path, out, sample_id, config):
                         elif config['require_through_going']:
                             raise ValueError('--require-through-going requires explicit geometry bounds')
                         result = segment_track_hits(xyz, part['Q'], part['t_drift'],
-                                                    config['segment_length_cm'], config['step_cm'], int(track_id))
+                                                    config['segment_length_cm'], config['step_cm'], int(track_id),
+                                                    return_hit_indices=observer is not None)
                         n = len(result.get('dq', []))
                         if not n:
                             audit['groups_without_segments'] += 1
@@ -123,6 +124,8 @@ def segment_sample(source_path, out, sample_id, config):
                         for key in ['dq', 'dx', 'nhits', 'x', 'y', 'z', 't_drift', 'theta', 'phi']:
                             values[key] = result[key]
                         values['dqdx'] = values['dq']/values['dx']
+                        if observer is not None:
+                            observer(part, values, result['hit_indices'])
                         dataset = out['segments/data']
                         offset = len(dataset)
                         dataset.resize(offset+n, axis=0)
@@ -133,8 +136,12 @@ def segment_sample(source_path, out, sample_id, config):
 
 
 
-def build_segments(samples, destination, config):
-    """Write one shared table. Samples are (kind, title, input path) tuples."""
+def build_segments(samples, destination, config, observer=None):
+    """Write one shared table. Samples are (kind, title, input path) tuples.
+
+    Optional observer(part, segment_rows, memberships) receives one accepted
+    track/group at a time. Membership indices refer to its filtered hit array.
+    """
     destination = Path(destination)
     destination.parent.mkdir(parents=True, exist_ok=True)
     records = []
@@ -145,7 +152,7 @@ def build_segments(samples, destination, config):
                            dtype=SEGMENT_DTYPE, chunks=True, compression='gzip')
         for kind, title, path in samples:
             sample_id = 0 if kind == 'data' else 1
-            audit = segment_sample(path, out, sample_id, config)
+            audit = segment_sample(path, out, sample_id, config, observer=observer)
             out[f'samples/{sample_id}'].attrs['sample_kind'] = kind
             out[f'samples/{sample_id}'].attrs['title'] = title
             records.append(dict(sample_id=sample_id, sample_kind=kind, title=title,

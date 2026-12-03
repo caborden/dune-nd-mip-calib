@@ -159,12 +159,14 @@ def quantize_and_reconstruct_charge_v3(float_datawords, target_lsb):
     return reco_charge_ke
 
 def segment_track_hits(hits_track, q_track, times_track, segment_length=3.0,
-                       step_size=3.0, track_id=0):
+                       step_size=3.0, track_id=0, return_hit_indices=False):
     """Upstream physical-PCA segmentation without geometry cuts or file I/O.
 
     Retains the upstream inclusive window endpoints and dx = projected span +
     median local spacing. Geometry selection belongs to the caller. Final
     incomplete windows are discarded, and dq>0/dx>0 are required as upstream.
+    With return_hit_indices, also return a list of original input-row indices
+    for each accepted window; all existing output arrays are unchanged.
     """
     if segment_length <= 0 or step_size <= 0:
         raise ValueError('Segment length and step must be positive')
@@ -249,11 +251,14 @@ def segment_track_hits(hits_track, q_track, times_track, segment_length=3.0,
                 result["theta"].append(theta_deg)
                 result["phi"].append(phi_deg)
                 result["track_id"].append(str(track_id))
+                if return_hit_indices:
+                    result["hit_indices"].append(sort_idx[lo:hi].copy())
 
         # Advance the window by the step size
         window_start += step_size
 
-    return {key: np.asarray(value) for key, value in result.items()}
+    return {key: value if key == 'hit_indices' else np.asarray(value)
+            for key, value in result.items()}
 
 def run_dqdx_tpc(segment_length, step_size, d_face, reco, q, labels, hid, pca_dir, iog, t_drift, pickle_name):
     # d_face cuts hits a distance d (cm) from detector edge
