@@ -137,7 +137,12 @@ class DiagnosticsTests(unittest.TestCase):
                 '--bootstrap-samples', '0'])
             self.assertTrue(defaults.write_csv)
             self.assertFalse(defaults.write_png or defaults.write_npz or defaults.plot_2d)
+            defaults.followup_plots = True
+            defaults.min_cell_segments = 1
             run(defaults)
+            self.assertEqual(len(list((root/'defaults/followups').glob('*.pdf'))), 4)
+            profile = np.genfromtxt(root/'defaults/followups/profiles.csv', delimiter=',', names=True, dtype=None, encoding='utf8')
+            self.assertIn('later_charge_fraction', profile['metric'])
             self.assertEqual(len(list((root/'defaults').glob('*.pdf'))), 9)
             self.assertEqual(len(list((root/'defaults').glob('*.csv'))), 12)
             self.assertFalse(list((root/'defaults').glob('*.png')))

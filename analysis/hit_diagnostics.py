@@ -216,6 +216,10 @@ def run(args):
             raise ValueError('Ranges must be finite and increasing')
     if not np.isfinite(args.max_delta_ticks) or args.max_delta_ticks <= 0:
         raise ValueError('max-delta-ticks must be positive')
+    followups = {}
+    if getattr(args, "followup_plots", False):
+        from .hit_followups import Followups, validate, export_followups
+        validate(args)
     directory = Path(args.output_dir)
     directory.mkdir(parents=True, exist_ok=False)
     manifest = dict(status='running', settings=vars(args), inputs={}, definitions=dict(
@@ -261,11 +265,15 @@ def run(args):
             if not periods or not np.isfinite(periods).all() or min(periods) <= 0 or not np.allclose(periods, periods[0], rtol=1e-10, atol=0):
                 raise ValueError('Missing, invalid, or inconsistent CRS tick periods')
             manifest.update(segment_input=identity, segment_settings=config, crs_ticks=periods[0])
+            if getattr(args, 'followup_plots', False):
+                followups = {sid: Followups(acc.edges['drift'], args) for sid, acc in accumulators.items()}
             def consume(part, rows, memberships):
                 sample_id = int(rows[0]['sample_id'])
                 acc = accumulators[sample_id]
                 before = acc.audit['segments']
                 acc.consume(part, rows, memberships)
+                if sample_id in followups:
+                    followups[sample_id].consume(part, rows, memberships)
                 if before // 100000 != acc.audit['segments'] // 100000:
                     print(f"Sample {sample_id}: {acc.audit['segments']:,} segments processed", flush=True)
             print('Reconstructing segments and accumulating pixel diagnostics...', flush=True)
@@ -303,10 +311,14 @@ def run(args):
             manifest['samples'][kind] = dict(audit=dict(acc.audit), n_tracks=len(acc.tracks))
             print(kind, dict(acc.audit), flush=True)
         draw(results, directory, args.write_png, args.plot_2d)
+        if followups:
+            manifest["followups"] = export_followups(
+                {"data" if sid == 0 else "mc": acc for sid, acc in followups.items()},
+                directory, args.write_csv)
         if file_identity(args.segments) != identity or any(file_identity(v['path']) != v for v in manifest['inputs'].values()):
             raise ValueError('Inputs changed during analysis')
         manifest.update(status='complete', segment_table_verified=True,
-                        source_hashes=code_hashes(['analysis/hit_diagnostics.py', 'analysis/segments.py', 'pixel_dqdx/segments.py']))
+                        source_hashes=code_hashes(['analysis/hit_diagnostics.py', 'analysis/segments.py', 'pixel_dqdx/segments.py', 'analysis/hit_followups.py']))
     except Exception as exc:
         manifest.update(status='failed', error=str(exc))
         raise
@@ -340,6 +352,8 @@ def build_parser():
     p.add_argument('--write-npz', action='store_true', help='also export NPZ numerical arrays')
     p.add_argument('--plot-2d', action='store_true',
                    help='also render per-drift-bin 2D histogram figures')
+    from .hit_followups import add_arguments
+    add_arguments(p)
     return p
 
 
