@@ -9,7 +9,7 @@ import h5py
 import numpy as np
 
 from analysis.config import make_settings
-from analysis.hit_diagnostics import Accumulator, consecutive_pairs, run
+from analysis.hit_diagnostics import Accumulator, consecutive_pairs, build_parser, run
 from analysis.segments import build_segments, SEGMENT_DTYPE
 from pixel_dqdx.segments import segment_track_hits
 
@@ -119,7 +119,7 @@ class DiagnosticsTests(unittest.TestCase):
                 data_selection=None, mc_selection=None, drift_bins=1, drift_range_ticks=[0., 10.],
                 time_field='ts_pps', max_delta_ticks=10., hist_bins=5, hit_charge_range=[0., 10.],
                 segment_charge_range=[0., 40.], max_hits=10, bootstrap_samples=20, bootstrap_seed=123,
-                write_png=True, write_csv=True)
+                write_png=True, write_csv=True, write_npz=True, plot_2d=True)
             run(args)
             manifest = json.loads((root/'output/manifest.json').read_text())
             self.assertEqual(manifest['status'], 'complete')
@@ -132,6 +132,17 @@ class DiagnosticsTests(unittest.TestCase):
             self.assertEqual(data['n_tracks'][0], 2)
             with self.assertRaises(FileExistsError):
                 run(args)
+            defaults = build_parser().parse_args(['--segments', str(segments),
+                '--output-dir', str(root/'defaults'), '--drift-bins', '1',
+                '--bootstrap-samples', '0'])
+            self.assertTrue(defaults.write_csv)
+            self.assertFalse(defaults.write_png or defaults.write_npz or defaults.plot_2d)
+            run(defaults)
+            self.assertEqual(len(list((root/'defaults').glob('*.pdf'))), 9)
+            self.assertEqual(len(list((root/'defaults').glob('*.csv'))), 12)
+            self.assertFalse(list((root/'defaults').glob('*.png')))
+            self.assertFalse(list((root/'defaults').glob('*.npz')))
+            self.assertFalse(list((root/'defaults').glob('*_drift_00.pdf')))
             with h5py.File(segments, 'r+') as f:
                 row = f['segments/data'][0]
                 row['nhits'] += 1

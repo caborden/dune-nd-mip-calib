@@ -14,7 +14,7 @@ matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 import numpy as np
 
-from .exports import add_export_arguments, figure_extensions, save_csv
+from .exports import figure_extensions, save_csv
 from .io import code_hashes, file_identity, write_json
 from .segments import build_segments
 from .selection_hits import PIXEL_KEYS
@@ -155,7 +155,7 @@ def verify_tables(original, rebuilt):
                 raise ValueError(f'Reconstructed segments differ in {field}; use the matching code/inputs')
 
 
-def draw(results, directory, png):
+def draw(results, directory, png, plot_2d=False):
     centers = (results[0]['acc'].edges['drift'][:-1]+results[0]['acc'].edges['drift'][1:])/2
     for j, name in enumerate(METRICS):
         fig, ax = plt.subplots(figsize=(8, 5))
@@ -181,6 +181,8 @@ def draw(results, directory, png):
             ax.set(title=f'{lo:g}–{hi:g} drift ticks', xlabel=xlabel, ylabel='Fraction of in-range pairs')
             ax.legend(fontsize=8)
         save_figure(fig, directory/(name+'_drift_slices'), png)
+    if not plot_2d:
+        return
     for name, xaxis, yaxis, xlabel, ylabel in [
             ('q2_delta', 'delta', 'charge', 'Consecutive Δt [CRS ticks]', 'Later-hit stored Q [ke−]'),
             ('hits_charge', 'segment_charge', 'multiplicity', 'Stored segment Q [ke−]', 'Hits / segment')]:
@@ -283,7 +285,8 @@ def run(args):
             arrays = dict(sums=sums, mean=mean, error=error, n_tracks=ntracks,
                           metrics=np.asarray(METRICS), **acc.hist,
                           **{k+'_edges': v for k, v in acc.edges.items()})
-            np.savez_compressed(directory/f'{kind}.npz', **arrays)
+            if args.write_npz:
+                np.savez_compressed(directory/f'{kind}.npz', **arrays)
             table = np.column_stack([acc.edges['drift'][:-1], acc.edges['drift'][1:], sums[:, 0], ntracks, mean, error])
             save_csv(args.write_csv, directory/f'{kind}_profiles.csv', table, delimiter=',', comments='',
                      header=','.join(['drift_low','drift_high','n_segments','n_tracks']+METRICS+[m+'_error' for m in METRICS]))
@@ -299,7 +302,7 @@ def run(args):
                          delimiter=',', comments='', header=','.join(headers+['count']))
             manifest['samples'][kind] = dict(audit=dict(acc.audit), n_tracks=len(acc.tracks))
             print(kind, dict(acc.audit), flush=True)
-        draw(results, directory, args.write_png)
+        draw(results, directory, args.write_png, args.plot_2d)
         if file_identity(args.segments) != identity or any(file_identity(v['path']) != v for v in manifest['inputs'].values()):
             raise ValueError('Inputs changed during analysis')
         manifest.update(status='complete', segment_table_verified=True,
@@ -312,7 +315,7 @@ def run(args):
     print(f'Complete: {directory}', flush=True)
 
 
-def main():
+def build_parser():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--segments', required=True)
     p.add_argument('--output-dir', required=True, help='New directory; existing outputs are refused')
@@ -328,8 +331,20 @@ def main():
     p.add_argument('--max-hits', type=int, default=60)
     p.add_argument('--bootstrap-samples', type=int, default=1000, help='0 disables profile errors')
     p.add_argument('--bootstrap-seed', type=int, default=12345)
-    add_export_arguments(p)
-    run(p.parse_args())
+    p.add_argument('--write-csv', action='store_true', default=True,
+                   help='export numerical CSV tables (enabled by default)')
+    p.add_argument('--write-png', '-write-png', action='store_true',
+                   help='also export PNG figures (PDF is always written)')
+    p.add_argument('--no-write-csv', dest='write_csv', action='store_false',
+                   help='disable CSV exports (enabled by default)')
+    p.add_argument('--write-npz', action='store_true', help='also export NPZ numerical arrays')
+    p.add_argument('--plot-2d', action='store_true',
+                   help='also render per-drift-bin 2D histogram figures')
+    return p
+
+
+def main():
+    run(build_parser().parse_args())
 
 
 if __name__ == '__main__':

@@ -22,8 +22,7 @@ python -u -m analysis.hit_diagnostics \
   --max-delta-ticks 200 --hist-bins 80 \
   --hit-charge-range 0 100 --segment-charge-range 0 400 \
   --max-hits 60 \
-  --bootstrap-samples 1000 --bootstrap-seed 12345 \
-  --write-png --write-csv
+  --bootstrap-samples 1000 --bootstrap-seed 12345
 ```
 
 Use a new output directory for each run. Existing directories are refused.
@@ -41,8 +40,13 @@ rebuilding segments through the existing workflow, not bypassing verification.
 
 ## Outputs and interpretation
 
-PDF is always written; PNG and CSV are optional. The defaults produce 27 figures
-in each requested format (six profiles, three slice grids and eighteen maps).
+PDF and CSV are written by default, along with the JSON provenance manifest.
+The default produces nine PDFs (six profiles and three slice grids), no PNGs or
+NPZs, and no per-drift-bin 2D figures. Use `--write-png`, `--write-npz`, and
+`--plot-2d` to opt into those outputs independently. With nine drift bins,
+`--plot-2d` adds eighteen figures. `--no-write-csv` disables CSV export; the
+existing `--write-csv` flag remains accepted. Histogram CSVs, including 2D
+counts, remain available without rendering the 2D figures.
 
 - `hits`, `distinct_pixels`, `repeat_hits`: segment-weighted means versus median
   segment drift. Hits = distinct pixels + repeats, separately for every segment.
@@ -56,14 +60,14 @@ in each requested format (six profiles, three slice grids and eighteen maps).
   drift slices. Inspect the leading edge, short-spacing population and tails.
 - `q1_drift_slices`, `q2_drift_slices`: earlier/later charge distributions for the
   same pair population, including pairs outside the displayed delta range.
-- `q2_delta_drift_00` through `08`: later-hit Q versus separation, data and MC
+- With `--plot-2d`: `q2_delta_drift_00` through `08`: later-hit Q versus separation, data and MC
   side by side with a common color scale within each drift slice.
-- `hits_charge_drift_00` through `08`: hits per segment versus stored segment Q,
+- With `--plot-2d`: `hits_charge_drift_00` through `08`: hits per segment versus stored segment Q,
   data and MC side by side with a common color scale within each slice.
 - `data_profiles.csv`, `mc_profiles.csv`: means, bootstrap errors, segment and
   contributing-track counts. Other CSVs contain raw histogram bin counts and
   edges, including empty bins. Under/overflow combined counts are in the manifest.
-- `data.npz`, `mc.npz`: all histogram counts/edges, profile sums, means, errors,
+- With `--write-npz`: `data.npz`, `mc.npz`: all histogram counts/edges, profile sums, means, errors,
   metric names and contributing-track counts, regardless of CSV flags.
 - `manifest.json`: completion/failure status, exact definitions, original
   segmentation settings, input identities, tick period, source hashes and audits.
