@@ -6,6 +6,9 @@ from io import StringIO
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
+from matplotlib.axes import Axes
+from analysis.t0_plots import regenerate, reference_label
 
 import h5py
 import numpy as np
@@ -119,6 +122,29 @@ class TimingTests(unittest.TestCase):
             self.assertEqual(len(list(out.glob('*.pdf'))),15)
             self.assertFalse(list(out.glob('*.png'))+list(out.glob('*.npz')))
             with self.assertRaises(FileExistsError):run(args)
+            # CSV-only redraw must not open any event/segment HDF5 file. Preserve
+            # eligible-hit denominators even when some hits are outside the axes.
+            m['samples']['data']['histograms']['all']['start']['hits']=24
+            m['samples']['data']['histograms']['all']['start']['above_range']=10
+            (out/'manifest.json').write_text(json.dumps(m))
+            before={p.name:p.read_bytes() for p in out.glob('*.csv')}
+            captured=[]
+            original=Axes.stairs
+            def stairs(ax, values, *pos, **kw):
+                captured.append((kw.get('label',''),np.asarray(values)))
+                return original(ax,values,*pos,**kw)
+            with patch('h5py.File',side_effect=AssertionError('CSV regeneration opened HDF5')), patch.object(Axes,'stairs',stairs):
+                regenerate(out,root/'redrawn')
+            self.assertEqual(len(list((root/'redrawn').glob('*.pdf'))),15)
+            self.assertEqual(json.loads((root/'redrawn/plot_manifest.json').read_text())['status'],'complete')
+            target=[v for label,v in captured if label==reference_label('data','start')+'; 24 hits']
+            self.assertEqual(len(target),2)
+            for values in target:self.assertAlmostEqual(values.sum(),14/24)
+            self.assertEqual(before,{p.name:p.read_bytes() for p in out.glob('*.csv')})
+            with self.assertRaises(FileExistsError):regenerate(out,root/'redrawn')
+            m['status']='failed'; (out/'manifest.json').write_text(json.dumps(m))
+            with self.assertRaisesRegex(ValueError,'complete analysis manifest'):regenerate(out,root/'incomplete')
+
             # Tamper with original segment values: refuse to silently change the
             # scientific population while rebuilding memberships.
             with h5py.File(seg,'r+') as f:

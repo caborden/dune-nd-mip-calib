@@ -13,9 +13,6 @@ import tempfile
 
 import h5py
 import numpy as np
-import matplotlib
-matplotlib.use('Agg')
-import matplotlib.pyplot as plt
 
 from .segments import build_segments
 from .hit_diagnostics import verify_tables
@@ -302,70 +299,30 @@ def run(a):
                 with h5py.File(rebuilt_path) as rebuilt:
                     verify_tables(seg, rebuilt)
             manifest['segment_table_verified'] = True
-        results = {}
         for kind, p in profiles.items():
             n, tracks, mean, err = p.summarize(a.bootstrap_samples, a.bootstrap_seed+int(kind.startswith('mc')))
-            results[kind] = mean, err
             csv_write(out/(kind+'_profiles.csv'), ['low_ticks', 'high_ticks', 'segments', 'tracks']+METRICS+[m+'_error' for m in METRICS],
                       np.column_stack([profile_edges[:-1], profile_edges[1:], n, tracks, mean, err]))
             manifest.setdefault('profile_audits', {})[kind] = dict(p.audit)
-        centers = (profile_edges[:-1]+profile_edges[1:])/2
-        for j, metric in enumerate(METRICS):
-            fig, ax = plt.subplots(figsize=(8, 5))
-            for kind, color in [('data', '#2ca02c'), ('mc', '#ff7f0e')]:
-                if kind not in results:
-                    continue
-                mean, err = results[kind]
-                reference = a.mc_time_origin if kind == 'mc' else a.data_time_origin
-                label = kind.upper()+': '+reference
-                ax.errorbar(centers, mean[:, j], yerr=err[:, j], fmt='o-', color=color, label=label)
-            if 'mc_ts_start' in results and a.mc_time_origin != 'ts-start':
-                ax.plot(centers, results['mc_ts_start'][0][:, j], ':', color='#0072B2', label='MC: event ts_start')
-            if 'mc_stored' in results:
-                ax.plot(centers, results['mc_stored'][0][:, j], '--', color='gray', label='MC: original stored t_drift')
-            ax.set(xlabel='Segment median drift-time estimate [CRS ticks]', ylabel=LABELS[j])
-            ax.legend(); ax.grid(alpha=.2); fig.tight_layout()
-            fig.savefig(out/(metric+'.pdf')); plt.close(fig)
         for kind, populations in histograms.items():
             for pop, hist in populations.items():
-                audit = manifest['samples'][kind].get('histograms', {}).get(pop, {})
                 csv_write(out/f'{kind}_timing_{pop}.csv', ['low_ticks', 'high_ticks']+REFERENCES,
                           np.column_stack([time_edges[:-1], time_edges[1:], *hist.values()]))
-                fig, ax = plt.subplots(figsize=(9, 5))
-                for name in REFERENCES:
-                    n = audit.get(name, {}).get('hits', 0)
-                    ax.stairs(hist[name]/max(1, n), time_edges, label=f'{name}: {n:,} hits')
-                if not any(v.get('hits', 0) for v in audit.values()):
-                    ax.text(.5, .5, 'No eligible crossing-track hits', transform=ax.transAxes, ha='center')
-                ax.set(xlabel='Hit drift-time estimate [CRS ticks]', ylabel='Fraction of eligible hits / bin',
-                       title=f'{kind}: '+('common external-trigger population' if pop == 'common' else 'available populations'))
-                ax.legend(); fig.tight_layout(); fig.savefig(out/f'{kind}_timing_{pop}.pdf'); plt.close(fig)
-        # Compare data and MC on the same reference, rather than only references within a sample.
-        for name in REFERENCES:
-            fig, ax = plt.subplots(figsize=(8, 5))
-            for kind, pops in histograms.items():
-                n = manifest['samples'][kind].get('histograms', {}).get('all', {}).get(name, {}).get('hits', 0)
-                ax.stairs(pops['all'][name]/max(n, 1), time_edges, label=f'{kind}: {n:,} hits')
-            ax.set(xlabel='Hit drift-time estimate [CRS ticks]', ylabel='Fraction of eligible hits / bin', title=name+' reference')
-            ax.legend(); fig.tight_layout(); fig.savefig(out/f'data_mc_timing_{name}.pdf'); plt.close(fig)
-        # Track-level origin offsets directly test whether the anode estimator equals ts_start.
-        fig, axes = plt.subplots(1, 3, figsize=(14, 4))
         offset_rows = []
-        for ax, name in zip(axes, ['anode_minus_start', 'external_minus_start', 'anode_minus_external']):
+        for name in ['anode_minus_start', 'external_minus_start', 'anode_minus_external']:
             for kind, per_sample in offsets.items():
                 vals = np.asarray(per_sample[name])
                 counts = np.histogram(vals, time_edges)[0]
-                ax.stairs(counts/max(1, len(vals)), time_edges, label=f'{kind}: {len(vals):,} tracks')
                 offset_rows.extend([kind, name, lo, hi, int(count)] for lo, hi, count in zip(time_edges[:-1], time_edges[1:], counts))
                 manifest.setdefault('offset_audits', {}).setdefault(kind, {})[name] = dict(
                     tracks=len(vals), below_range=int((vals<time_edges[0]).sum()), above_range=int((vals>time_edges[-1]).sum()))
-            ax.set(xlabel=name+' [ticks]', ylabel='Fraction of eligible track groups / bin'); ax.legend(fontsize=8)
-        fig.tight_layout(); fig.savefig(out/'t0_offsets.pdf'); plt.close(fig)
         csv_write(out/'t0_offsets.csv', ['sample', 'difference', 'low_ticks', 'high_ticks', 'tracks'], offset_rows)
+        from .t0_plots import render
+        render(out, out, manifest)
         if file_identity(a.segments) != identity or any(file_identity(i['path']) != i for i in inputs.values()):
             raise ValueError('Input changed')
         manifest.update(status='complete', inputs=inputs, source_hashes=code_hashes([
-            'analysis/t0_comparison.py', 'analysis/segments.py', 'pixel_dqdx/segments.py']))
+            'analysis/t0_comparison.py', 'analysis/t0_plots.py', 'analysis/segments.py', 'pixel_dqdx/segments.py']))
     except Exception as exc:
         manifest.update(status='failed', error=str(exc))
         raise

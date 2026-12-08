@@ -128,3 +128,41 @@ input identities, counts and definitions are retained in manifest.json.
 
 A default paired run writes 15 PDFs (five profiles, four within-sample timing
 comparisons, five data/MC timing comparisons, and the origin-offset plot).
+
+## Regenerate labels and captions from existing CSVs
+
+No HDF5 inputs, segmentation, event scans, or bootstraps are needed:
+
+```bash
+python -u -m analysis.t0_plots \
+  --from-csv "$OUT/t0-comparison-v1" \
+  --output-dir "$OUT/t0-comparison-v1-relabeled"
+```
+
+The source directory must contain the complete original `manifest.json`,
+`*_profiles.csv`, `*_timing_all.csv`, `*_timing_common.csv`, and `t0_offsets.csv`.
+Use a new output directory. This writes the same 15 PDFs for a paired run plus
+`plot_manifest.json` identifying the source manifest, CSVs, and plotting code.
+It preserves CSV binning, means, error bars and normalization, including eligible
+hits/track groups outside the displayed range. It never modifies the source
+CSVs/PDFs. Normal analysis runs use this same renderer automatically.
+
+Legends identify each reference explicitly: FLOW event-start/external-trigger
+references, saved event `ts_start`, earliest recorded event charge, earliest
+crossing-track hit, and raw/corrected data or simulated external triggers.
+The correction in `external_flow` labels follows the saved configurable offset;
+the original FLOW MC label describes the previously inspected two-tick convention,
+which is independent of that plotting-comparison option. The earliest track hit
+is explicitly described as an anode-time proxy, not a fitted geometric crossing.
+Offset legends correctly count track/IO groups.
+
+Profile captions use Matplotlib MathText (no external LaTeX installation), with
+`median(hit timestamps in segment) - selected event t0`, the requested warning
+that non-EXT_TRIG references do not represent true drift time, and approximately
+0.85% EXT_TRIG / 99.15% event-start data references. These are the user-reported
+**event fractions for the current data sample**, not fractions inferred from
+profile CSVs or segment weights; they must be revised for a different sample.
+The EXT_TRIG distinction is not a guarantee that trigger timing has zero offset
+or detector readout bias. Brief definitions of the legend references appear below
+the drift-coordinate caption. Crossing histograms and origin-offset plots have
+separate captions appropriate to their hit-level and timestamp-difference axes.
