@@ -97,6 +97,37 @@ class OutputTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.selector.run(str(self.source), str(self.root/'invalid.h5'), False, cut)
 
+    def test_charge_only_2x2_and_event_limit(self):
+        self.fixture()
+        with h5py.File(self.source, 'r+') as f:
+            del f['charge/ext_trigs/data']
+            f.create_dataset('charge/ext_trigs/data', shape=(0,),
+                             dtype=[('iogroup', 'u1'), ('ts', 'u8')])
+            del f['charge/events/ref/charge/ext_trigs']
+            add_links(f, 'charge/events', 'charge/ext_trigs', [[], []])
+        self.selector.run(str(self.source), str(self.output), True)
+        with h5py.File(self.output) as f:
+            self.assertEqual(len(f['tracks/data']), 0)
+            self.assertEqual(f['metadata'].attrs['trigger_policy'], 'iogroup6')
+        output = self.root / 'charge-only.h5'
+        self.selector.run(str(self.source), str(output), True, trigger_policy='none',
+                          max_events=1, geometry_bounds='metadata',
+                          dbscan_eps_cm=9.3, max_axis_distance_cm=1.116)
+        with h5py.File(output) as f:
+            self.assertEqual(len(f['tracks/data']), 2)
+            self.assertEqual(len(f['events/data']), 1)
+            meta = f['sources/0/metadata'].attrs
+            self.assertEqual(meta['trigger_policy'], 'none')
+            self.assertEqual(meta['geometry_bounds'], 'metadata')
+            self.assertEqual(meta['events_requested'], 1)
+            self.assertEqual(meta['events_available'], 2)
+            self.assertEqual(meta['max_events'], 1)
+            self.assertEqual(meta['dbscan_eps_cm'], 9.3)
+        for limit in (0, -1, 1.5):
+            with self.assertRaises(ValueError):
+                self.selector.run(str(self.source), str(self.root / 'invalid.h5'),
+                                  True, max_events=limit)
+
     def fixture(self, noisy=False, optional=True):
         dtype = [('id','u8'), ('x','f8'), ('y','f8'), ('z','f8'), ('Q','f8'),
                  ('Q_raw','f8'), ('t_drift','u8'), ('ts_pps','u8'),

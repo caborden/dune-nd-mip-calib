@@ -18,22 +18,37 @@ d = 2 #Distance away from a TPC face
 v = 0.973 #Explained variance minimum
 DEFAULT_MIN_LENGTH_CM = 29.0
 
-# Initialize DBSCAN
-dbscan = DBSCAN(eps=max_break_dist, metric='euclidean', min_samples=1)
-
 # Initialize PCA
 pca = PCA(3)
 
-def run(input_file, output_file, is2x2, min_length_cm=DEFAULT_MIN_LENGTH_CM):
+def run(input_file, output_file, is2x2, min_length_cm=DEFAULT_MIN_LENGTH_CM,
+        trigger_policy='legacy', max_events=None, geometry_bounds='legacy',
+        dbscan_eps_cm=max_break_dist, max_axis_distance_cm=max_axis_dist):
     if not np.isfinite(min_length_cm) or min_length_cm <= 0:
         raise ValueError('min_length_cm must be finite and positive')
+    if trigger_policy not in {'legacy', 'none', 'iogroup6'}:
+        raise ValueError('Unknown trigger policy')
+    if geometry_bounds not in {'legacy', 'metadata'}:
+        raise ValueError('Unknown geometry bounds policy')
+    if max_events is not None and (isinstance(max_events, bool)
+                                   or not isinstance(max_events, (int, np.integer)) or max_events < 1):
+        raise ValueError('max_events must be a positive integer or None')
+    if not all(np.isfinite(value) and value > 0 for value in (dbscan_eps_cm, max_axis_distance_cm)):
+        raise ValueError('Spatial cuts must be finite and positive')
+    effective_trigger = ('iogroup6' if is2x2 else 'none') if trigger_policy == 'legacy' else trigger_policy
+    clustering = DBSCAN(eps=dbscan_eps_cm, metric='euclidean', min_samples=1)
     settings = dict(pixel_pitch_cm=pixel_pitch, min_size=min_size,
-                    max_relative_spread=max_rel_spread, max_axis_distance_cm=max_axis_dist,
-                    dbscan_eps_cm=max_break_dist, dbscan_min_samples=1,
+                    max_relative_spread=max_rel_spread, max_axis_distance_cm=max_axis_distance_cm,
+                    dbscan_eps_cm=dbscan_eps_cm, dbscan_min_samples=1,
                     boundary_margin_cm=d, min_quality_standardized=v,
-                    min_length_cm=min_length_cm, is2x2=is2x2)
+                    min_length_cm=min_length_cm, is2x2=is2x2,
+                    trigger_policy=effective_trigger, geometry_bounds=geometry_bounds,
+                    max_events=-1 if max_events is None else max_events)
     f_manager = h5flow.data.H5FlowDataManager(input_file, 'r', mpi=False)
     try:
+        total_events = len(f_manager['charge/events/data'])
+        settings['events_available'] = total_events
+        settings['events_requested'] = total_events if max_events is None else min(total_events, max_events)
         with TrackOutputWriter(output_file, input_file, settings) as writer:
             next_track_id = 0
             events = f_manager["charge/events/data"]
@@ -42,7 +57,7 @@ def run(input_file, output_file, is2x2, min_length_cm=DEFAULT_MIN_LENGTH_CM):
             lar_detector_bounds = f_manager['geometry_info'].attrs['lar_detector_bounds']
             print("Bounds!")
             print(is2x2)
-            if(is2x2):
+            if is2x2 and geometry_bounds == 'legacy':
                 x_boundaries = np.array([-63.931, -3.069, 3.069, 63.931])
                 y_boundaries = np.array([-42 - 19.8543 - 0.027712, -42 + 103.8543 + 0.027712]) #0.027 term is to account for module 2
                 z_boundaries = np.array([-64.3163,  -2.6837, 2.6837, 64.3163 + 0.027712]) #0.027 term is to account for module 2
@@ -56,7 +71,7 @@ def run(input_file, output_file, is2x2, min_length_cm=DEFAULT_MIN_LENGTH_CM):
             print(min_boundaries)
             print(max_boundaries)
             ev = f_manager["charge/events/data"].shape[0]
-            #ev = 5000
+            ev = settings['events_requested']
             len_label = 0
             print("Looping through events")
             for i_evt in range(ev):
@@ -75,8 +90,10 @@ def run(input_file, output_file, is2x2, min_length_cm=DEFAULT_MIN_LENGTH_CM):
                 except IndexError:
                     print(f"Skipping event {i_evt} (invalid reference)")
                     continue
-                trigs = f_manager["charge/events", "charge/ext_trigs", i_evt]
-                trigio = trigs['iogroup'].data
+                if effective_trigger == 'iogroup6':
+                    trigs = f_manager["charge/events", "charge/ext_trigs", i_evt]
+                    if not np.any(np.isin(trigs['iogroup'].data, 6)):
+                        continue
                 PromptHits_ev = pev[0]
                 selected_track_id = np.full(len(PromptHits_ev), -1, dtype=np.int64)
                 projected_xyz = np.full((len(PromptHits_ev), 3), np.nan)
@@ -95,16 +112,11 @@ def run(input_file, output_file, is2x2, min_length_cm=DEFAULT_MIN_LENGTH_CM):
                 io = io[valid_mask]
                 t_drift = t_drift[valid_mask]
 
-                #some conditionals to account for different detectors
-                if is2x2:
-                    if not np.any(np.isin(trigio,6)):
-                        continue # for 2x2 data, skip event if there isn't a light trigger
-
                 if len(hits) == 0:
                     continue  # no possible track; avoids DBSCAN on an empty array
 
                 # Cluster hits in the image with DBSCAN
-                clust_labels = dbscan.fit(hits).labels_
+                clust_labels = clustering.fit(hits).labels_
                 len_label += len(clust_labels)
 
                 # Loop over the clusters and apply some quality cuts
@@ -130,12 +142,12 @@ def run(input_file, output_file, is2x2, min_length_cm=DEFAULT_MIN_LENGTH_CM):
                     # Project all points on the principal axis, filter out those too far from the main axis
                     cent = np.mean(points_c, axis=0)
                     dists = np.linalg.norm(np.cross(points_c - cent, axis), axis=1)
-                    axis_keep = dists < max_axis_dist
+                    axis_keep = dists < max_axis_distance_cm
                     cluster_event_index = cluster_event_index[axis_keep]
                     points_c = points_c[axis_keep]
-                    q = q[dists < max_axis_dist]
-                    t = t[dists < max_axis_dist]
-                    iog = iog[dists < max_axis_dist]
+                    q = q[dists < max_axis_distance_cm]
+                    t = t[dists < max_axis_distance_cm]
+                    iog = iog[dists < max_axis_distance_cm]
                     if len(points_c) < min_size:
                         continue
 
@@ -186,7 +198,16 @@ if __name__ == '__main__':
     parser.add_argument('is2x2', type=str2bool, help='2x2 (true) or FSD (false)')
     parser.add_argument('--min-length-cm', type=float, default=DEFAULT_MIN_LENGTH_CM,
                         help='Strict minimum track length in cm (default: 29; legacy: 55)')
+    parser.add_argument('--trigger-policy', choices=['legacy', 'none', 'iogroup6'], default='legacy',
+                        help='legacy requires iogroup 6 only for 2x2; none disables the trigger cut')
+    parser.add_argument('--max-events', type=int, help='process the first N input events')
+    parser.add_argument('--geometry-bounds', choices=['legacy', 'metadata'], default='legacy')
+    parser.add_argument('--dbscan-eps-cm', type=float, default=max_break_dist)
+    parser.add_argument('--max-axis-distance-cm', type=float, default=max_axis_dist)
     args = parser.parse_args()
-    run(args.input_file, args.output_file, args.is2x2, args.min_length_cm)
+    run(args.input_file, args.output_file, args.is2x2, args.min_length_cm,
+        trigger_policy=args.trigger_policy, max_events=args.max_events,
+        geometry_bounds=args.geometry_bounds, dbscan_eps_cm=args.dbscan_eps_cm,
+        max_axis_distance_cm=args.max_axis_distance_cm)
     from sample_inventory import refresh_after_selection
     refresh_after_selection(args.output_file)

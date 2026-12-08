@@ -34,6 +34,25 @@ class BatchMergeTests(unittest.TestCase):
     def tearDown(self):
         self.fixture.tearDown()
 
+    def test_charge_only_options_are_forwarded_and_checked_on_resume(self):
+        options = dict(trigger_policy='none', geometry_bounds='metadata', max_events=1,
+                       dbscan_eps_cm=9.3, max_axis_distance_cm=1.116)
+
+        def runner(source, output, is2x2, log, **settings):
+            with redirect_stdout(io.StringIO()):
+                self.selector.run(str(source), str(output), is2x2, **settings)
+
+        directory = self.root / 'new-options'
+        run_batch([self.first], directory, is2x2=True, runner=runner,
+                  selection_options=options)
+        run_batch([self.first], directory, is2x2=True, runner=runner,
+                  selection_options=options, resume=True)
+        for changed in (dict(options, trigger_policy='iogroup6'),
+                        dict(options, max_events=2), dict(options, geometry_bounds='legacy')):
+            with self.assertRaises(ValueError):
+                run_batch([self.first], directory, is2x2=True, runner=runner,
+                          selection_options=changed, resume=True)
+
     def runner(self, source, output, is2x2, log, min_length_cm=29.0):
         self.calls.append(str(source))
         with log.open('w') as stream, redirect_stdout(stream):

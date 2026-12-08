@@ -25,7 +25,7 @@ def write_manifest(path, data):
     os.replace(temporary, path)
 
 
-def valid_output(output, source, is2x2, min_length_cm=29.0):
+def valid_output(output, source, is2x2, min_length_cm=29.0, selection_options=None):
     """Resume only a complete output for unchanged input, code, and detector mode."""
     expected = signature(source)
     with h5py.File(output, 'r') as f:
@@ -34,6 +34,16 @@ def valid_output(output, source, is2x2, min_length_cm=29.0):
         if list(f['sources']) != ['0'] or f['sources/0'].attrs.get('status') != 'complete':
             raise ValueError(f'Invalid per-input source metadata: {output}')
         meta = f['sources/0/metadata'].attrs
+        options = dict(trigger_policy='legacy', max_events=None, geometry_bounds='legacy',
+                       dbscan_eps_cm=25 * 0.372, max_axis_distance_cm=3 * 0.372)
+        options.update(selection_options or {})
+        if options['trigger_policy'] == 'legacy':
+            options['trigger_policy'] = 'iogroup6' if is2x2 else 'none'
+        if options['max_events'] is None:
+            options['max_events'] = -1
+        for key, value in options.items():
+            if meta.get(key) != value:
+                raise ValueError(f'Resume mismatch ({key}): {output}')
         for key, value in [('input_file', expected['path']), ('input_size_bytes', expected['size']),
                            ('input_mtime_ns', expected['mtime_ns']), ('is2x2', is2x2),
                            ('min_length_cm', min_length_cm)]:
@@ -45,17 +55,20 @@ def valid_output(output, source, is2x2, min_length_cm=29.0):
                 raise ValueError(f'Resume code changed ({name}): {output}; choose a new output directory')
 
 
-def subprocess_runner(source, partial, is2x2, log, min_length_cm=29.0):
+def subprocess_runner(source, partial, is2x2, log, min_length_cm=29.0, **selection_options):
+    flags = [argument for key, value in selection_options.items()
+             for argument in ('--' + key.replace('_', '-'), str(value))]
     with log.open('w') as stream:
         subprocess.run([sys.executable, '-u', str(Path(__file__).with_name('track_selection_fsd.py')),
-                        str(source), str(partial), str(is2x2), '--min-length-cm', str(min_length_cm)],
+                        str(source), str(partial), str(is2x2), '--min-length-cm', str(min_length_cm), *flags],
                        stdout=stream, stderr=subprocess.STDOUT, check=True)
 
 
 def run_batch(inputs, output_dir, is2x2=False, resume=False, merged_output=None, runner=None,
-              min_length_cm=29.0):
+              min_length_cm=29.0, selection_options=None):
     if not math.isfinite(min_length_cm) or min_length_cm <= 0:
         raise ValueError('min_length_cm must be finite and positive')
+    selection_options = dict(selection_options or {})
     inputs = [Path(path).resolve() for path in inputs]
     if not inputs or len(set(inputs)) != len(inputs):
         raise ValueError('Provide at least one input; duplicate input paths are refused')
@@ -71,11 +84,12 @@ def run_batch(inputs, output_dir, is2x2=False, resume=False, merged_output=None,
             raise FileExistsError(f'{manifest_path}; use --resume or a new directory')
         manifest = json.loads(manifest_path.read_text())
         if (manifest['inputs'] != requested or manifest['is2x2'] != is2x2
-                or manifest.get('min_length_cm') != min_length_cm):
-            raise ValueError('Resume input list/order, input size/mtime, detector mode, or length cut changed')
+                or manifest.get('min_length_cm') != min_length_cm
+                or manifest.get('selection_options', {}) != selection_options):
+            raise ValueError('Resume input list/order, input size/mtime, detector mode, or selection settings changed')
     else:
         manifest = dict(inputs=requested, is2x2=is2x2, min_length_cm=min_length_cm,
-                        status='incomplete', files=[])
+                        status='incomplete', files=[], selection_options=selection_options)
     runner = runner or subprocess_runner
     outputs = []
     records = []
@@ -99,7 +113,7 @@ def run_batch(inputs, output_dir, is2x2=False, resume=False, merged_output=None,
             if output.exists():
                 if not resume:
                     raise FileExistsError(output)
-                valid_output(output, source, is2x2, min_length_cm)
+                valid_output(output, source, is2x2, min_length_cm, selection_options)
                 record['status'] = 'complete'
                 record['reused'] = True
                 # A crash between publishing and unlinking may leave a second link.
@@ -110,7 +124,7 @@ def run_batch(inputs, output_dir, is2x2=False, resume=False, merged_output=None,
                     if not resume:
                         raise FileExistsError(partial)
                     try:
-                        valid_output(partial, source, is2x2, min_length_cm)
+                        valid_output(partial, source, is2x2, min_length_cm, selection_options)
                     except (OSError, ValueError):
                         # Never continue a partial event: preserve it and rerun the
                         # entire FLOW file. Completed other files remain untouched.
@@ -122,8 +136,8 @@ def run_batch(inputs, output_dir, is2x2=False, resume=False, merged_output=None,
                     record['status'] = 'running'
                     record['log'] = str(log)
                     write_manifest(manifest_path, manifest)
-                    runner(source, partial, is2x2, log, min_length_cm=min_length_cm)
-                    valid_output(partial, source, is2x2, min_length_cm)
+                    runner(source, partial, is2x2, log, min_length_cm=min_length_cm, **selection_options)
+                    valid_output(partial, source, is2x2, min_length_cm, selection_options)
                     publish(partial, output)
                 record['status'] = 'complete'
             write_manifest(manifest_path, manifest)
@@ -166,6 +180,11 @@ if __name__ == '__main__':
     parser.add_argument('--resume', action='store_true')
     parser.add_argument('--min-length-cm', type=float, default=29.0,
                         help='Strict minimum length in cm; recorded and checked on resume')
+    parser.add_argument('--trigger-policy', choices=['legacy', 'none', 'iogroup6'])
+    parser.add_argument('--max-events', type=int, help='first N events per input file')
+    parser.add_argument('--geometry-bounds', choices=['legacy', 'metadata'])
+    parser.add_argument('--dbscan-eps-cm', type=float)
+    parser.add_argument('--max-axis-distance-cm', type=float)
     args = parser.parse_args()
     inputs = list(args.inputs)
     for pattern in args.input_glob:
@@ -178,4 +197,7 @@ if __name__ == '__main__':
                       if line.strip() and not line.lstrip().startswith('#'))
     # Duplicates are errors, including overlap between lists/globs.
     run_batch(inputs, args.output_dir, args.is2x2, args.resume, args.merged_output,
-              min_length_cm=args.min_length_cm)
+              min_length_cm=args.min_length_cm,
+              selection_options={key: getattr(args, key) for key in (
+                  'trigger_policy', 'max_events', 'geometry_bounds',
+                  'dbscan_eps_cm', 'max_axis_distance_cm') if getattr(args, key) is not None})
