@@ -274,7 +274,39 @@ def write_group(writers,key,g,tolerance):
     writers['group_summary.csv'].writerow([*key,g.n,g.invalid_pixel_hits,variable])
 
 
+
+def physical_position_comparison(pooled, out, tolerance):
+    """Bidirectional physical-position matches; report ambiguity instead of relabeling."""
+    from scipy.spatial import cKDTree
+    counts={'data':Counter(),'mc':Counter()}
+    with (out/'pixel_position_comparison.csv').open('w',newline='') as f:
+        w=csv.writer(f)
+        w.writerow(['sample',*PIXEL_KEYS,'y_cm','z_cm','status','opposite_candidates',
+                    'matched_io_channel','matched_chip_id','matched_channel_id'])
+        for io in sorted({k[2] for k in pooled}):
+            maps={kind:pooled[(kind,'pooled',io)].pixels if (kind,'pooled',io) in pooled else {} for kind in ['data','mc']}
+            for kind,other in [('data','mc'),('mc','data')]:
+                stable={k:p for k,p in maps[other].items() if np.all(p[2]-p[1]<=tolerance)}
+                keys=sorted(stable)
+                tree=cKDTree([stable[k][3]/stable[k][0] for k in keys]) if keys else None
+                for key,(n,lo,hi,total) in sorted(maps[kind].items()):
+                    xy=total/n; matches=[]; matched=['','','']
+                    if np.any(hi-lo>tolerance): status='variable_mapping'
+                    else:
+                        if tree is not None: matches=tree.query_ball_point(xy,tolerance,p=np.inf)
+                        if len(matches)>1: status='ambiguous_position'
+                        elif not matches: status='no_stable_position_match'
+                        else:
+                            match=keys[matches[0]];matched=list(match[1:])
+                            status='same_address' if match==key else 'different_address'
+                    w.writerow([kind,*key,*xy,status,len(matches),*matched])
+                    counts[kind][status]+=1
+    return {kind:dict(c) for kind,c in counts.items()}
+
 def run(args):
+    if getattr(args,'extended_checks',False):
+        from .coordinate_timing_checks import validate
+        validate(args)
     bounds=np.asarray([args.x_range,args.y_range,args.z_range],float)
     pages=getattr(args,'pdf_pages_per_file',8)
     interval=getattr(args,'progress_every_seconds',30.)
@@ -373,10 +405,16 @@ def run(args):
                 data=pooled.get(('data','pooled',io)); mc=pooled.get(('mc','pooled',io))
                 for row in pixel_comparison_rows(data.pixels if data else {},mc.pixels if mc else {},args.pixel_tolerance_cm):
                     writers['pixel_comparison.csv'].writerow(row); comparisons[row[4]]+=1
+            manifest['pixel_position_comparison_counts']=physical_position_comparison(pooled,out,args.pixel_tolerance_cm)
             if file_identity(args.segments)!=sid or any(file_identity(v['path'])!=v for v in manifest['inputs'].values()): raise ValueError('Input changed during audit')
+        if getattr(args,'extended_checks',False):
+            from .coordinate_timing_checks import run_checks
+            manifest['extended_checks']=run_checks(args,out,manifest['inputs'],progress)
+            if file_identity(args.segments)!=sid or any(file_identity(v['path'])!=v for v in manifest['inputs'].values()):
+                raise ValueError('Input changed during extended checks')
         manifest.update(status='complete',segment_input=sid,source_count=sources_done,source_io_group_count=groups_done,
             max_active_source_groups=max_source_groups,pooled_io_group_count=len(pooled),
-            pixel_comparison_counts=dict(comparisons),source_hashes=code_hashes(['analysis/coordinate_audit.py']))
+            pixel_comparison_counts=dict(comparisons),source_hashes=code_hashes(['analysis/coordinate_audit.py','analysis/coordinate_timing_checks.py','analysis/segments.py','analysis/hit_followups.py','analysis/hit_diagnostics.py']))
     except Exception as exc:
         manifest.update(status='failed',error=str(exc)); raise
     finally:
@@ -399,6 +437,8 @@ def main():
     p.add_argument('--per-source-plots',action='store_true',help='Also render every source/IO group in bounded PDF batches')
     p.add_argument('--pdf-pages-per-file',type=int,default=8,help='Maximum pages per PDF, including optional per-source PDFs')
     p.add_argument('--progress-every-seconds',type=float,default=30,help='Progress interval; stage ends and PDF closure always reported')
+    from .coordinate_timing_checks import add_arguments
+    add_arguments(p)
     run(p.parse_args())
 
 if __name__=='__main__':main()

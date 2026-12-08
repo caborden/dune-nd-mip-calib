@@ -159,3 +159,107 @@ All 383,086 per-source pixel rows, 146 segment-count rows, and 15,359 pooled
 pixel-comparison rows matched the prior audit exactly. Regression differences
 were floating-point rounding (largest residual-RMS difference about 4e-7 cm).
 Approximate quantiles/scatters need not be identical when chunking changes.
+
+## Extended timing and matched-geometry checks
+
+Add `--extended-checks` to the coordinate-audit command to run checks 2–4 together:
+
+```bash
+python -u -m analysis.coordinate_audit \
+  --segments "$SEG" --output-dir "$RUN" \
+  --plot-sample 1000 --chunk-rows 50000 --pdf-pages-per-file 8 \
+  --y-range 119 149 \
+  --extended-checks \
+  --check-angle-edges 0 30 60 90 \
+  --check-y-edges 119 134 149 --check-z-edges 0 23.808 47.616
+```
+
+The global-y edges cover the measured 119.226–148.614 cm pixel-center range;
+they are analysis bins, not inferred physical detector faces. `--y-range` changes
+the audit's reference rectangle, not hit selections. The basic default reference
+ranges remain unchanged so previous runs can be reproduced.
+
+The basic audit now also writes `pixel_position_comparison.csv`. For each stable
+pooled channel, it searches the opposite sample within the same IO group for
+positions within `--pixel-tolerance-cm` in both y and z. Both directions are
+written. A unique match is classified as `same_address` or `different_address`;
+multiple candidates are `ambiguous_position`; absent stable candidates are
+`no_stable_position_match`. Variable positions are flagged and excluded from
+matching targets. This compares observed positions, not unobserved hardware, and
+does not automatically relabel channels or transfer calibrations. Inspect both
+directions to detect many-to-one mappings. IO groups must correspond physically.
+
+Extended outputs are in `extended/`:
+
+- `clock_geometry.csv`: per-source/IO tick duration, rollover, physical gap,
+  native run electric-field metadata, measured x/time slope, inferred speed
+  `abs(slope)/crs_ticks` [cm/us], fitted anode intercept, fit RMS and full-gap time
+  `max_drift_distance/abs(slope)`. Any stored attributes named for drift velocity
+  are included with metadata paths as JSON. Empty configured-velocity JSON means
+  that those attributes were not saved; the inferred speed is not an independent
+  measurement of the actual velocity or proof of the simulation's configuration.
+- `timing_by_t0.pdf`, `timing_histograms.csv`, `timing_summary.csv`: selected-hit
+  stored drift time, separated by the stored integer t0 type. The default
+  histogram is -10,000 to 15,000 ticks, 250 bins. All finite hits contribute to
+  denominators, including histogram under/overflow. Exact negative-time and
+  beyond-full-gap counts, fractions, extrema and affected-event counts are
+  reported regardless of display range. No timestamp is shifted or wrapped.
+  Type meanings are copied per source in `t0_metadata.jsonl`; check these before
+  interpreting an integer code. Events and t0 rows are joined by source/event
+  identity using SQLite, not by row order. Duplicate t0 identities fail.
+- `tail_examples.csv`: up to 20 first-encountered events per sample/type/tail
+  category, with source identity, event start and stored t0, min/max time and
+  tail-hit counts. These are debugging examples, not an unbiased sample.
+- `segment_profiles.csv` and batched `segment_checks*.pdf`: the five profiles
+  (hits, distinct pixels, repeats, stored charge, charge/hit) versus stored
+  segment median time and reconstructed median anode distance. Distance is
+  `median(fitted_anode_intercept - hit.x)` for the exact same segment hits.
+  This retains t0 dependence and uses the sample's existing reconstruction scale.
+  It is NOT an independent geometric drift estimate. Default profile ranges
+  are 0–5000 ticks and 0–50 cm, nine bins each; under/overflow counts are in the
+  manifest. Change with `--profile-time-range`, `--profile-distance-range`,
+  `--profile-bins`. No recalibration, resegmentation, or charge correction is
+  applied to the comparison.
+- Profiles are inclusive and separately split into joint polar-angle/global-y/z
+  bins. Polar angle is the unsigned PCA angle to x (0–90 degrees), using each
+  filtered track/readout group. Position bins use saved segment y,z. Common bins
+  control these observables coarsely; they do not imply exact distribution
+  matching or reweighting. Inclusive profiles include segments outside position
+  bins; exclusions from joint bins are counted. Means are descriptive, with no
+  independent-hit errors. Plot points require `--check-min-segments` (default 30);
+  CSVs retain all populated bins. Finite input ranges include the upper edge.
+- `geometry_histograms.csv` and additional pages in `segment_checks*.pdf`:
+  segment dx and PCA track/group length in the same geometry cells. Length is
+  counted once per track/group per populated cell. Fractions use all entries;
+  histogram totals and raw counts expose values outside the displayed ranges.
+- `normalized_occupancy*.pdf`, `occupancy.csv`: y-z hit occupancy inclusive and
+  in polar-angle slices, using filtered track/group hits from groups that produce
+  accepted segments. Each hit is counted once in its group, not once per
+  overlapping segment. Fractions use all such hits per sample/angle, including
+  positions outside the map; CSV totals expose exclusions. Data/MC panels share
+  a color scale. These are occupancy comparisons, not efficiency measurements.
+
+The extended analysis uses the existing segmentation implementation to recover
+pixel membership and verifies the rebuilt table against the original before
+exporting segment profiles. A mismatch fails the audit; retain the failure
+manifest and use the matching environment or rebuild baseline segments and
+comparisons together. Never bypass this check. Input selections are unchanged.
+Extended checks require a uniform negative x/time slope per source/IO group,
+fit RMS <= 0.001 cm, positive source tick duration and physical gap, and one IO
+group per accepted segment group. Unsupported geometry fails explicitly.
+
+Working memory is bounded by hit chunks, an individual track/group, fixed-size
+histograms, physical channel maps, small per-source fit metadata, and PDF batches.
+Event/t0 joins and the temporary rebuilt segment table use disk. This takes
+longer than the basic audit because hits are scanned again and segments rebuilt.
+No campaign-sized track-bootstrap arrays are retained. PDFs and CSVs are the
+numerical/plot outputs; no PNG or NPZ files are generated.
+
+Extended-check validation: nine coordinate/timing tests passed, including
+shuffled event/t0 identities, exact gap boundaries, physical-address permutation
+and ambiguous matches. An end-to-end run on the older local selections completed
+in approximately 32 seconds at 282 MiB peak RSS. Its 85,202 segments were freshly
+built with the current environment and then independently rebuilt/verified by the
+audit; the original older 85,200-row baseline was not overwritten. The generated
+profile, timing and normalized-occupancy PDFs were visually checked. These are
+local validation measurements, not estimates for the current NERSC campaign.
