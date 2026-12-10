@@ -21,6 +21,52 @@ python -u -m analysis.t0_comparison \
   --bootstrap-samples 1000 --bootstrap-seed 12345
 ```
 
+## Matched EXT_TRIG profiles for ADC-busy-8
+
+With the environment, checkout, `SEG` and `OUT` above, run the dedicated comparison
+in a new output directory on a NERSC CPU node.
+
+```bash
+RUN="$OUT/ext-trig-profiles-$(date +%Y%m%d-%H%M%S)"
+OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python -u -m analysis.ext_trig_profiles \
+  --segments "$SEG" --output-dir "$RUN"
+python -m json.tool "$RUN/manifest.json"
+```
+
+Both samples require the saved FLOW t0 type named EXT_TRIG in the source's
+`combined/t0/type_lookup`. Event, t0 and external-trigger records are joined by
+`(file_id, source_event_row)`. The run checks the event trigger multiplicity and
+uses every associated IO group. It unwraps trigger and hit times about event
+`ts_start` with the source clock's nearest-period convention (events must fit
+within half a rollover of their start). The earliest trigger minus two CRS
+ticks defines the common reference. The run checks NONE t0 against event start,
+the triggered stored t0 against this reference, and every saved triggered hit's
+stored drift against its reference-relative timestamp. A failed check marks
+the manifest failed. Use only complete runs.
+
+`event_timing.csv` gives one row per triggered event with observed offsets and
+maximum absolute hit residuals in ticks. The manifest records source clocks,
+event counts by type, selected triggered tracks, and unique events and tracks
+with segments before and after the drift range cut. It reports included,
+below-range and above-range segments. Default edges divide [0, 5000] ticks
+into nine bins, with the final upper edge included.
+
+Original selection files and segmentation settings supply the deterministic
+membership replay. The code checks member counts and summed charge, then compares
+the full rebuilt segment table field by field to the original. The original table
+stores segment summaries, so individual hit indices are recovered by replay.
+Five PDFs and the two sample profile CSVs use these fixed segments. Each bin
+averages segment values, including the per-segment Q/N ratio. Error columns give
+one standard deviation over 1,000 whole-track bootstrap draws; bins with fewer
+than two contributing tracks have undefined errors.
+
+`segment_population.csv` retains one row per triggered segment before the range
+cut, including drift time, group, segment median x/y/z and track/group angles.
+Stored theta is measured from +y after orienting the PCA direction toward
+decreasing y; phi is atan2(direction x, direction z) modulo 360 degrees. These
+rows permit angle and position comparisons with the same segment weighting
+as the profiles. Trigger selection alone leaves those populations unmatched.
+
 ## Distinguish the timing origins
 
 `ts_start` is the saved event-builder start. It is not guaranteed to equal the
