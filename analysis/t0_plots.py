@@ -16,7 +16,7 @@ from .io import file_identity, write_json, code_hashes
 from .t0_comparison import METRICS, LABELS, REFERENCES
 
 PROFILE_CAPTION = (
-    r'Drift coordinate: $\mathrm{median}_{i\in\mathrm{segment}}(t_i)-t_{0,\mathrm{event}}$.' '\n'
+    r'Time coordinate: $\mathrm{median}_{i\in\mathrm{segment}}(t_i)-t_{0,\mathrm{event}}$.' '\n'
     r'For a non-EXT_TRIG $t_0$, this time difference does not represent the true drift time.' '\n'
     r'Data event references: approximately $0.85\%$ EXT_TRIG and $99.15\%$ event start.'
 )
@@ -52,16 +52,30 @@ def reference_label(kind, reference, offset=2):
     return sample+': '+refs[reference]
 
 
-def finish(fig, path, caption):
+def finish(fig, path, caption=None):
     # Reserve physical space for the caption; MathText needs no system LaTeX.
-    bottom = .04 + 14 * len(caption.splitlines()) / (72 * fig.get_size_inches()[1])
-    fig.tight_layout(rect=(0, bottom, 1, 1))
-    fig.text(.02, .025, caption, ha='left', va='bottom', fontsize=8, linespacing=1.5)
+    if caption:
+        bottom = .04 + 14 * len(caption.splitlines()) / (72 * fig.get_size_inches()[1])
+        fig.tight_layout(rect=(0, bottom, 1, 1))
+        fig.text(.02, .025, caption, ha='left', va='bottom', fontsize=8, linespacing=1.5)
+    else:
+        fig.tight_layout()
     fig.savefig(path)
     plt.close(fig)
 
 
-def render(source, output, manifest):
+def numeric(rows, key):
+    return np.array([float(r[key]) for r in rows])
+
+
+def edges(rows):
+    low, high = numeric(rows, 'low_ticks'), numeric(rows, 'high_ticks')
+    if not len(low) or np.any(high <= low) or not np.array_equal(low[1:], high[:-1]):
+        raise ValueError('Invalid/noncontiguous CSV bin edges')
+    return np.r_[low, high[-1]]
+
+
+def render(source, output, manifest, profiles_only=False):
     """Common renderer for fresh analyses and CSV-only regeneration."""
     source, output = Path(source), Path(output)
     settings = manifest['settings']
@@ -73,38 +87,51 @@ def render(source, output, manifest):
         with path.open(newline='') as f:
             return list(csv.DictReader(f))
 
-    def numeric(rows, key):
-        return np.array([float(r[key]) for r in rows])
-
-    def edges(rows):
-        low, high = numeric(rows, 'low_ticks'), numeric(rows, 'high_ticks')
-        if not len(low) or np.any(high <= low) or not np.array_equal(low[1:], high[:-1]):
-            raise ValueError('Invalid/noncontiguous CSV bin edges')
-        return np.r_[low, high[-1]]
-
     samples = list(manifest['samples'])
+    triggered = 'reference' in manifest and 'clocks' in manifest
+    if triggered:
+        tick = next(iter(manifest['clocks']['data'].values()))['crs_tick_us']
+        xlabel = f'Segment median drift time [CRS ticks, {tick:g} µs/tick]'
+    else:
+        xlabel = r'Segment median $(t_i - t_0)$ [CRS ticks]'
     profiles = {}
     for kind in samples:
-        for suffix in ['', '_stored', '_ts_start']:
+        for suffix in ([''] if triggered else ['', '_stored', '_ts_start']):
             profiles[kind+suffix] = table(kind+suffix+'_profiles.csv')
     for j, metric in enumerate(METRICS):
         fig, ax = plt.subplots(figsize=(10, 7))
         for kind, color in [('data', '#2ca02c'), ('mc', '#ff7f0e')]:
             if kind not in profiles: continue
             rows = profiles[kind]; e = edges(rows)
+            if triggered:
+                trigger = 'EXT_TRIG' if kind == 'data' else 'simulated EXT_TRIG'
+                label = ('Data' if kind == 'data' else 'MC') + rf': FLOW $t_0$ = earliest associated {trigger} $-\,2$ ticks'
+            else:
+                label = reference_label(kind, settings[kind+'_time_origin'])
             ax.errorbar((e[:-1]+e[1:])/2, numeric(rows, metric),
                         yerr=numeric(rows, metric+'_error'), fmt='o-', color=color,
-                        label=reference_label(kind, settings[kind+'_time_origin']))
+                        label=label)
         for key, style, color, ref in [('mc_ts_start', ':', '#0072B2', 'ts-start'),
                                        ('mc_stored', '--', 'gray', 'stored')]:
             if key not in profiles or (key == 'mc_ts_start' and settings['mc_time_origin'] == 'ts-start'): continue
             rows = profiles[key]; e = edges(rows)
             ax.plot((e[:-1]+e[1:])/2, numeric(rows, metric), style, color=color,
                     label=reference_label('mc', ref))
-        ax.set(xlabel='Segment median drift-time estimate [CRS ticks]', ylabel=LABELS[j])
+        ax.set(xlabel=xlabel, ylabel=LABELS[j])
         ax.legend(fontsize=9); ax.grid(alpha=.2)
-        finish(fig, output/(metric+'.pdf'), PROFILE_CAPTION+'\n'+PROFILE_DEFINITIONS)
+        finish(fig, output/(metric+'.pdf'), None if triggered else PROFILE_CAPTION+'\n'+PROFILE_DEFINITIONS)
 
+    if not (triggered or profiles_only):
+        render_timing(output, manifest, table)
+    # Preserve all-eligible denominators, including under/overflow; never infer them from visible bins.
+    if any(file_identity(source/name) != identity for name, identity in inputs.items()):
+        raise ValueError('CSV input changed during plotting')
+    return inputs
+
+
+def render_timing(output, manifest, table):
+    samples = list(manifest['samples'])
+    settings = manifest['settings']
     histograms = {}
     offset = settings['ext_trig_offset_ticks']
     for kind in samples:
@@ -148,13 +175,9 @@ def render(source, output, manifest):
     finish(fig, output/'t0_offsets.pdf',
            'Earliest track hit is an anode-time proxy, not a fitted crossing time. Event start is saved ts_start.\n'
            'EXT_TRIG denotes a data trigger or simulated MC trigger. External-reference panels require an associated trigger.')
-    # Preserve all-eligible denominators, including under/overflow; never infer them from visible bins.
-    if any(file_identity(source/name) != identity for name, identity in inputs.items()):
-        raise ValueError('CSV input changed during plotting')
-    return inputs
 
 
-def regenerate(source, output):
+def regenerate(source, output, profiles_only=False):
     source, output = Path(source), Path(output)
     manifest_path = source/'manifest.json'
     identity = file_identity(manifest_path)
@@ -162,11 +185,12 @@ def regenerate(source, output):
     if manifest.get('status') != 'complete':
         raise ValueError('CSV regeneration requires a complete analysis manifest')
     output.mkdir(parents=True, exist_ok=False)
-    report = dict(status='running', source_manifest=identity,
-                  caption_data_event_fractions=dict(EXT_TRIG_percent=.85, event_start_percent=99.15),
-                  caption_fraction_provenance='User-reported current data event counts; not inferred from segment CSVs')
+    report = dict(status='running', source_manifest=identity)
+    if 'data_time_origin' in manifest['settings']:
+        report.update(caption_data_event_fractions=dict(EXT_TRIG_percent=.85, event_start_percent=99.15),
+                      caption_fraction_provenance='User-reported current data event counts')
     try:
-        report['csv_inputs'] = render(source, output, manifest)
+        report['csv_inputs'] = render(source, output, manifest, profiles_only)
         if file_identity(manifest_path) != identity: raise ValueError('Source manifest changed during plotting')
         report.update(status='complete', source_hashes=code_hashes(['analysis/t0_plots.py']))
     except Exception as exc:
@@ -178,10 +202,11 @@ def regenerate(source, output):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--from-csv', required=True, help='Completed t0_comparison output directory, including manifest.json')
+    p.add_argument('--from-csv', required=True, help='Completed t0_comparison or ext_trig_profiles output directory, including manifest.json')
     p.add_argument('--output-dir', required=True, help='New directory for PDFs and plot provenance')
+    p.add_argument('--profiles-only', action='store_true', help='Render only the five segment profiles')
     a = p.parse_args()
-    regenerate(a.from_csv, a.output_dir)
+    regenerate(a.from_csv, a.output_dir, a.profiles_only)
 
 
 if __name__ == '__main__':

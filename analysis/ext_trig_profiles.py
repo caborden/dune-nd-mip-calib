@@ -13,9 +13,8 @@ from .hit_diagnostics import verify_tables
 from .io import code_hashes, file_identity, runtime_versions, write_json
 from .segments import build_segments
 from .selection_hits import PIXEL_KEYS
-from .t0_comparison import LABELS, METRICS, Profiles, clock_geometry, csv_write, delta
-from .t0_plots import finish
-import matplotlib.pyplot as plt
+from .t0_comparison import METRICS, Profiles, clock_geometry, csv_write, delta
+from .t0_plots import render
 
 
 def identity(row):
@@ -160,10 +159,8 @@ def run(args):
                 with h5py.File(rebuilt) as check:
                     verify_tables(original, check)
             manifest['segment_table_verified'] = True
-        curves = {}
         for sid, (kind, profile) in enumerate(profiles.items()):
             n, tracks, means, errors = profile.summarize(args.bootstrap_samples, args.bootstrap_seed+sid)
-            curves[kind] = means, errors
             csv_write(out/(kind+'_profiles.csv'), ['low_ticks','high_ticks','segments','tracks'] +
                       METRICS + [m+'_error' for m in METRICS],
                       np.column_stack([edges[:-1],edges[1:],n,tracks,means,errors]))
@@ -175,14 +172,7 @@ def run(args):
                 counts['tracks_'+label] = len(keys)
                 counts['events_'+label] = len({key[:2] for key in keys})
             print(kind, counts, flush=True)
-        for j, metric in enumerate(METRICS):
-            fig, ax = plt.subplots(figsize=(8, 5))
-            for kind, (means, errors) in curves.items():
-                ax.errorbar((edges[:-1]+edges[1:])/2, means[:,j], yerr=errors[:,j], fmt='o-', label=kind.upper())
-            ax.set(xlabel=f'Segment median drift time [CRS ticks, {ticks[0]:g} µs/tick]', ylabel=LABELS[j])
-            ax.legend()
-            finish(fig, out/(metric+'.pdf'), 'FLOW EXT_TRIG events only. Event t₀ = earliest associated trigger − 2 ticks.\n'
-                   'Error bars show one whole-track bootstrap standard deviation.')
+        render(out, out, manifest)
         if any(file_identity(i['path']) != i for i in manifest['inputs'].values()):
             raise ValueError('Input changed during run')
         manifest.update(status='complete', runtime=runtime_versions(), source_hashes=code_hashes([
