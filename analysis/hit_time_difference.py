@@ -112,10 +112,9 @@ def resolve_inputs(root, config, data_label):
         return target, [(kind, data_label if kind == 'data' else 'MC', path, kind)
                         for kind, _, path in inputs]
     references = config['samples']
-    if not references or sum(r['kind'] == 'mc' for r in references.values()) != 1:
-        raise ValueError('Combined comparison requires exactly one shared MC sample')
-    if not any(r['kind'] == 'data' for r in references.values()):
-        raise ValueError('Combined comparison requires data')
+    kinds = [r['kind'] for r in references.values()]
+    if kinds != ['mc', 'mc'] and not (kinds.count('mc') == 1 and 'data' in kinds):
+        raise ValueError('Expected two MC samples or data with one shared MC sample')
     inputs = []
     for key, reference in references.items():
         safe_name(key)
@@ -171,7 +170,8 @@ def run(config_path, root, run_id, bins=200, max_delta_ticks=200., time_field='t
         try:
             colors = iter(['#0072B2', '#009E73', '#CC79A7', '#D55E00', '#56B4E9'])
             for key, label, _, kind in inputs:
-                color = '#E69F00' if kind == 'mc' else next(colors, None)
+                single_mc = sum(item[3] == 'mc' for item in inputs) == 1
+                color = '#E69F00' if kind == 'mc' and single_mc else next(colors, None)
                 sample = samples[key]
                 sample.update(label=label, kind=kind)
                 counts = sample['counts']

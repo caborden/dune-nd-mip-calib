@@ -115,8 +115,8 @@ def run(config_path, output_dir=None, check_inputs=False, write_csv=False, write
                         'timestamps': 'Integer differences before float conversion. CRS tick period read per file in us.',
                         'integrity_scope': 'Reference bounds/duplicate links and zero-time pairs audited. '
                                            'No exhaustive record deduplication or detection of copied acquisition data.',
-                        'unknown_conditions': 'Both samples half nominal field per user; other operating/calibration '
-                                              'conditions unverified. No lifetime, field, or live-time correction.',
+                        'unknown_conditions': 'Consult the input campaign records for operating/calibration '
+                                              'conditions. No lifetime, field, or live-time correction.',
                     })
     write_json(output/'summary.json', manifest)
     write_json(output/'config.resolved.json', config)

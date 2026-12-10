@@ -186,7 +186,7 @@ def draw_overlay(members, output_dir, alpha, title='FSD Cube data: periodic-rese
         plt.close(fig)
 
 
-def compare(root, member_paths, run_id, comparison_id=DEFAULT_COMPARISON, alpha=.5, write_csv=False, write_png=False, sample_kind='data'):
+def compare(root, member_paths, run_id, comparison_id=DEFAULT_COMPARISON, alpha=.5, write_csv=False, write_png=False, sample_kind='data', title=None):
     root = Path(root).resolve()
     if not 0 < alpha < 1:
         raise ValueError('Fill alpha must be between zero and one')
@@ -228,7 +228,7 @@ def compare(root, member_paths, run_id, comparison_id=DEFAULT_COMPARISON, alpha=
     output = directory/'dqdx_overlay'
     try:
         output.mkdir()
-        draw_overlay(members, output, alpha, title=f'FSD Cube {sample_kind}: periodic-reset dependence', write_png=write_png, write_csv=write_csv)
+        draw_overlay(members, output, alpha, title=title or f'FSD Cube {sample_kind}: periodic-reset dependence', write_png=write_png, write_csv=write_csv)
         for m in members:
             for identity in m['products']:
                 if product_identity(identity['path']) != identity:

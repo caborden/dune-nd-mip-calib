@@ -91,20 +91,21 @@ def fit_label(summary):
 
 
 def run(data_segments, mc_segments, output_dir, label='Data / MC', write_png=False, write_csv=False,
-        data_only_fit=False, fit_range=(20., 50.), min_fit_entries=100):
+        data_only_fit=False, fit_range=(20., 50.), min_fit_entries=100, mc_replay=False):
     if not (0 <= fit_range[0] < fit_range[1] <= 90) or min_fit_entries < 1:
         raise ValueError('Invalid fit range or minimum entries')
     if data_only_fit == (mc_segments is not None):
         raise ValueError('Choose either --mc-segments or --data-only-fit')
-    data, da = histograms(data_segments, 'data')
-    members = [(data, 'Data', 'steelblue')]
-    inputs, audits, saved_counts = dict(data=file_identity(data_segments)), dict(data=da), dict(data=data.tolist())
+    first_key, second_key = ('old', 'new') if mc_replay else ('data', 'mc')
+    data, da = histograms(data_segments, 'mc' if mc_replay else 'data')
+    members = [(data, 'Old MC' if mc_replay else 'Data', 'steelblue')]
+    inputs, audits, saved_counts = {first_key: file_identity(data_segments)}, {first_key: da}, {first_key: data.tolist()}
     if not data_only_fit:
         mc, ma = histograms(mc_segments, 'mc')
         if da['segment_settings'] != ma['segment_settings']:
             raise ValueError('Data and MC segment settings differ')
-        members.append((mc, 'MC', 'darkorange'))
-        inputs['mc'], audits['mc'], saved_counts['mc'] = file_identity(mc_segments), ma, mc.tolist()
+        members.append((mc, 'New MC' if mc_replay else 'MC', 'darkorange'))
+        inputs[second_key], audits[second_key], saved_counts[second_key] = file_identity(mc_segments), ma, mc.tolist()
     fits = [fit_panel(row, fit_range, min_fit_entries) for row in data] if data_only_fit else []
     out = Path(output_dir)
     out.mkdir(parents=True, exist_ok=False)
