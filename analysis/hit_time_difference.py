@@ -18,13 +18,14 @@ from .run import resolve_target
 ADDRESS = ['io_group', 'io_channel', 'chip_id', 'channel_id']
 
 
-def pixel_deltas(hits, time_field, pair_consumer=None):
+def pixel_deltas(hits, time_field, pair_consumer=None, *, invalid_pair_consumer=None):
     """One nonnegative separation per pixel with exactly two records in this event.
 
     Group BEFORE testing timestamps: invalid times must not turn a three-hit
     pixel into a two-hit pixel. Convert integer scalars to Python int before
     subtraction to avoid float rounding and unsigned overflow.
     An optional consumer receives each finite-time pair and its separation.
+    A separate consumer can count invalid pairs in subgroup denominators.
     """
     audit = Counter(hits=len(hits))
     if not len(hits):
@@ -41,10 +42,14 @@ def pixel_deltas(hits, time_field, pair_consumer=None):
         a, b = pair[time_field]
         if not np.isfinite(a) or not np.isfinite(b):
             audit['pairs_nonfinite_time'] += 1
+            if invalid_pair_consumer is not None:
+                invalid_pair_consumer(pair)
             continue
         delta = abs(int(b)-int(a)) if integer else abs(float(b)-float(a))
         if not np.isfinite(delta):
             audit['pairs_nonfinite_delta'] += 1
+            if invalid_pair_consumer is not None:
+                invalid_pair_consumer(pair)
             continue
         deltas.append(delta)
         audit['pairs_valid'] += 1
@@ -55,7 +60,8 @@ def pixel_deltas(hits, time_field, pair_consumer=None):
     return np.asarray(deltas, dtype=float), audit
 
 
-def summarize(path, edges, time_field='ts_pps', pair_consumer=None, required_fields=()):
+def summarize(path, edges, time_field='ts_pps', pair_consumer=None, required_fields=(),
+              *, invalid_pair_consumer=None):
     counts = np.zeros(len(edges)-1, dtype=np.int64)
     audit = Counter()
     with h5py.File(path, 'r') as f:
@@ -90,7 +96,8 @@ def summarize(path, edges, time_field='ts_pps', pair_consumer=None, required_fie
                         np.any(hits['file_id'] != event['file_id']) or
                         np.any(hits['source_event_row'] != event['source_event_row'])):
                     raise ValueError('Event hit range crosses source identity')
-                delta, counters = pixel_deltas(hits, time_field, pair_consumer)
+                delta, counters = pixel_deltas(hits, time_field, pair_consumer,
+                                               invalid_pair_consumer=invalid_pair_consumer)
                 audit.update(counters)
                 audit['events'] += 1
                 counts += np.histogram(delta, bins=edges)[0]
@@ -113,10 +120,14 @@ def resolve_inputs(root, config, data_label):
                         for kind, _, path in inputs]
     references = config['samples']
     kinds = [r['kind'] for r in references.values()]
-    if kinds != ['mc', 'mc'] and not (kinds.count('mc') == 1 and 'data' in kinds):
-        raise ValueError('Expected two MC samples or data with one shared MC sample')
+    mc_only = len(kinds) >= 2 and set(kinds) == {'mc'}
+    if not mc_only and not (kinds.count('mc') == 1 and 'data' in kinds):
+        raise ValueError('Expected at least two MC samples or data with one shared MC sample')
     inputs = []
-    for key, reference in references.items():
+    items = references.items()
+    if mc_only:
+        items = sorted(items, key=lambda item: item[1].get('label', item[0]))
+    for key, reference in items:
         safe_name(key)
         _, resolved = resolve_target(root, dict(kind='sample', id=reference['id'],
                                                selection_version=reference.get('selection_version', 'v1')))

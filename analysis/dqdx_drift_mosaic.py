@@ -91,7 +91,8 @@ def fit_label(summary):
 
 
 def run(data_segments, mc_segments, output_dir, label='Data / MC', write_png=False, write_csv=False,
-        data_only_fit=False, fit_range=(20., 50.), min_fit_entries=100, mc_replay=False):
+        data_only_fit=False, fit_range=(20., 50.), min_fit_entries=100, mc_replay=False,
+        patched_segments=None):
     if not (0 <= fit_range[0] < fit_range[1] <= 90) or min_fit_entries < 1:
         raise ValueError('Invalid fit range or minimum entries')
     if data_only_fit == (mc_segments is not None):
@@ -106,6 +107,17 @@ def run(data_segments, mc_segments, output_dir, label='Data / MC', write_png=Fal
             raise ValueError('Data and MC segment settings differ')
         members.append((mc, 'New MC' if mc_replay else 'MC', 'darkorange'))
         inputs[second_key], audits[second_key], saved_counts[second_key] = file_identity(mc_segments), ma, mc.tolist()
+    if patched_segments is not None:
+        if not mc_replay or data_only_fit:
+            raise ValueError('A patched sample requires two MC replay inputs')
+        patched, audit = histograms(patched_segments, 'mc')
+        if audit['segment_settings'] != da['segment_settings']:
+            raise ValueError('Patched segment settings differ')
+        members = [(data, 'A Original', 'steelblue'), (mc, 'B Hackathon', 'darkorange'),
+                   (patched, 'C Zero bound', 'seagreen')]
+        inputs['patched'] = file_identity(patched_segments)
+        audits['patched'] = audit
+        saved_counts['patched'] = patched.tolist()
     fits = [fit_panel(row, fit_range, min_fit_entries) for row in data] if data_only_fit else []
     out = Path(output_dir)
     out.mkdir(parents=True, exist_ok=False)
@@ -133,7 +145,7 @@ def run(data_segments, mc_segments, output_dir, label='Data / MC', write_png=Fal
         upper = '≤' if i == 9 else '<'
         ax.set_title(f'{int(DRIFT_EDGES[i])} ≤ t {upper} {int(DRIFT_EDGES[i+1])} μs')
         ax.set_xlim(0, 90)
-        ax.set_ylim(0, peak * (1.65 if data_only_fit else 1.15))
+        ax.set_ylim(0, peak * (1.65 if data_only_fit or patched_segments is not None else 1.15))
         ax.legend(fontsize=8)
         ax.grid(alpha=.15)
     fig.suptitle(f'{label}: dQ/dx by drift time', fontsize=17)

@@ -28,20 +28,37 @@ def campaign(directory):
 def write_yields(output, totals):
     with (output/'yields.csv').open('w', newline='') as stream:
         table = csv.writer(stream)
-        table.writerow(('quantity', 'old_mc', 'new_mc', 'new_minus_old'))
+        header = ['quantity', 'old_mc', 'new_mc', 'new_minus_old']
+        if 'patched' in totals:
+            header.extend(['patched_mc', 'patched_minus_old', 'new_minus_patched'])
+        table.writerow(header)
         for metric, baseline in totals['old'].items():
             current = totals['new'][metric]
-            table.writerow((metric, baseline, current, current-baseline))
+            row = [metric, baseline, current, current-baseline]
+            if 'patched' in totals:
+                patched = totals['patched'][metric]
+                row.extend([patched, patched-baseline, current-patched])
+            table.writerow(row)
 
 
-def compare(old, new, output):
+def compare(old, new, output, patched=None):
     old, new, output = (Path(path).resolve() for path in (old, new, output))
-    samples = [campaign(old), campaign(new)]
-    if Path(samples[1][0]['reference']).resolve() != old:
-        raise ValueError('Replay names another reference')
-    pairs = [[(r['index']+1, r['skim']) for r in rows] for _, rows, _ in samples]
-    if pairs[0] != pairs[1] or len(set(pairs[0])) != len(pairs[0]):
-        raise ValueError('Reference and replay input/seed ledgers differ')
+    paths = [old, new]
+    labels = {'old': 'Old MC', 'new': 'New MC'}
+    if patched is not None:
+        paths.append(Path(patched).resolve())
+        labels = {'old': 'A Original', 'new': 'B Hackathon', 'patched': 'C Zero bound'}
+    samples = [campaign(path) for path in paths]
+    if patched is not None and samples[2][0].get('variant') != 'zero-bound':
+        raise ValueError('Expected a zero-bound replay for sample C')
+    expected = [(r['index']+1, r['skim']) for r in samples[0][1]]
+    for cfg, rows, _ in samples[1:]:
+        if Path(cfg['reference']).resolve() != old:
+            raise ValueError('Replay names another reference')
+        pairs = [(r.get('seed', r['index']+1), r['skim']) for r in rows]
+        if pairs != expected or len(set(pairs)) != len(pairs) or any(
+                r['index'] != base['index'] for r, base in zip(rows, samples[0][1])):
+            raise ValueError('Reference and replay input/seed ledgers differ')
     output.mkdir(parents=True, exist_ok=False)
     options = dict(segment_length_cm=3., step_cm=3., bins=100,
                    hist_range=(0., 90.), fit_range=(20., 50.))
@@ -49,8 +66,8 @@ def compare(old, new, output):
     density_settings = hit_density.make_settings(statistic='mean', uncertainty='track-bootstrap')
     charge_settings = selection_hits.make_settings()
     members, densities, charges, segments, flow_samples, refs, totals = [], [], [], [], [], {}, {}
-    for key, (cfg, rows, tracks), color in zip(('old', 'new'), samples, ('steelblue', 'darkorange')):
-        label = key.title()+' MC'
+    colors = ('steelblue', 'darkorange', 'seagreen')
+    for (key, label), (cfg, rows, tracks), color in zip(labels.items(), samples, colors):
         directory = output/key
         result = dqdx.analyze(mc=tracks, output_dir=directory, **options)
         segment_file = directory/'segments.hdf5'
@@ -99,7 +116,8 @@ def compare(old, new, output):
     write_json(output/'selected_hits.json', dict(settings=charge_settings, samples=charges))
     write_json(output/'timing.json', dict(target=dict(kind='comparison', id='timing'), samples=refs))
     hit_time_difference.run(output/'timing.json', output, 'overlay', write_csv=True)
-    dqdx_drift_mosaic.run(*segments, output/'mosaic', label='PRC8 simulator regression',
+    dqdx_drift_mosaic.run(segments[0], segments[1], output/'mosaic', label='PRC8 simulator regression',
+                          patched_segments=segments[2] if patched is not None else None,
                           mc_replay=True, write_csv=True)
     write_json(output/'flow.json', dict(samples=flow_samples))
     flow_report(output/'flow.json', output/'inclusive', write_csv=True, write_png=True)
@@ -112,7 +130,7 @@ def compare(old, new, output):
     write_yields(output, totals)
     write_json(output/'regression.json', dict(status='complete', yields=totals, versions=runtime_versions(),
                code=code_hashes(['analysis/simulator_regression.py']), settings=settings,
-               campaigns=[str(old), str(new)], simulator_commits=[cfg['repos'][cfg['larnd']]['commit']
+               campaigns=list(map(str, paths)), labels=labels, simulator_commits=[cfg['repos'][cfg['larnd']]['commit']
                                                                   for cfg, _, _ in samples]))
 
 
@@ -120,4 +138,5 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     for field in ('old', 'new', 'output'):
         parser.add_argument('--'+field, required=True, type=Path)
+    parser.add_argument('--patched', type=Path, help='Optional campaign C with zero convolution bound')
     compare(**vars(parser.parse_args()))
