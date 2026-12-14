@@ -15,6 +15,9 @@ import matplotlib.pyplot as plt
 from .io import file_identity, write_json, code_hashes
 from .t0_comparison import METRICS, LABELS, REFERENCES
 
+MULTI_METRICS = ['multi_hit_pixels', 'hits_per_multi_hit_pixel']
+MULTI_LABELS = ['Mean pixels with ≥2 hits / segment', 'Mean hits / pixel with ≥2 hits']
+
 PROFILE_CAPTION = (
     r'Time coordinate: $\mathrm{median}_{i\in\mathrm{segment}}(t_i)-t_{0,\mathrm{event}}$.' '\n'
     r'For a non-EXT_TRIG $t_0$, this time difference does not represent the true drift time.' '\n'
@@ -98,7 +101,11 @@ def render(source, output, manifest, profiles_only=False):
     for kind in samples:
         for suffix in ([''] if triggered else ['', '_stored', '_ts_start']):
             profiles[kind+suffix] = table(kind+suffix+'_profiles.csv')
-    for j, metric in enumerate(METRICS):
+    metrics, labels = METRICS, LABELS
+    # Older EXT_TRIG CSVs only contain the original five profiles.
+    if triggered and all(MULTI_METRICS[0] in rows[0] for rows in profiles.values()):
+        metrics, labels = METRICS + MULTI_METRICS, LABELS + MULTI_LABELS
+    for j, metric in enumerate(metrics):
         fig, ax = plt.subplots(figsize=(10, 7))
         for kind, color in [('data', '#2ca02c'), ('mc', '#ff7f0e')]:
             if kind not in profiles: continue
@@ -117,7 +124,7 @@ def render(source, output, manifest, profiles_only=False):
             rows = profiles[key]; e = edges(rows)
             ax.plot((e[:-1]+e[1:])/2, numeric(rows, metric), style, color=color,
                     label=reference_label('mc', ref))
-        ax.set(xlabel=xlabel, ylabel=LABELS[j])
+        ax.set(xlabel=xlabel, ylabel=labels[j])
         ax.legend(fontsize=9); ax.grid(alpha=.2)
         finish(fig, output/(metric+'.pdf'), None if triggered else PROFILE_CAPTION+'\n'+PROFILE_DEFINITIONS)
 

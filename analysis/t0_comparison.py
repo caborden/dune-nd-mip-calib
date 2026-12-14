@@ -55,6 +55,12 @@ def csv_write(path, header, rows):
 
 
 class Profiles:
+    width = 6
+    denominators = [0] * 5
+
+    def contributions(self, n, q, pixels):
+        return [1, n, pixels, n-pixels, q, q/n]
+
     def __init__(self, edges):
         self.edges = edges
         self.tracks = {}
@@ -62,7 +68,7 @@ class Profiles:
 
     def add(self, rows, pixel_counts, times):
         key = tuple(int(rows[0][k]) for k in ['file_id', 'source_event_row', 'track_id'])
-        track = self.tracks.setdefault(key, np.zeros((len(self.edges)-1, 6)))
+        track = self.tracks.setdefault(key, np.zeros((len(self.edges)-1, self.width)))
         self.audit['segments'] += len(rows)
         for row, pixels, t in zip(rows, pixel_counts, times):
             if not np.isfinite(t):
@@ -72,16 +78,17 @@ class Profiles:
                 continue
             b = min(np.searchsorted(self.edges, t, side='right')-1, len(self.edges)-2)
             n, q = int(row['nhits']), float(row['dq'])
-            track[b] += [1, n, pixels, n-pixels, q, q/n]
+            track[b] += self.contributions(n, q, pixels)
             self.audit['included_segments'] += 1
 
     def summarize(self, repetitions, seed):
         tracks = np.asarray(list(self.tracks.values()))
         if not len(tracks):
-            tracks = np.zeros((0, len(self.edges)-1, 6))
+            tracks = np.zeros((0, len(self.edges)-1, self.width))
         sums = tracks.sum(axis=0)
         def means(s):
-            return np.divide(s[..., 1:], s[..., :1], out=np.full_like(s[..., 1:], np.nan), where=s[..., :1] > 0)
+            den = s[..., self.denominators]
+            return np.divide(s[..., 1:], den, out=np.full_like(s[..., 1:], np.nan), where=den > 0)
         mean = means(sums)
         err = np.full_like(mean, np.nan)
         ntracks = np.count_nonzero(tracks[:, :, 0], axis=0)
@@ -94,9 +101,10 @@ class Profiles:
                 replicas.append(means(np.tensordot(weights, tracks, axes=(1, 0))))
             replicas = np.concatenate(replicas)
             for b in range(len(mean)):
-                valid = np.isfinite(replicas[:, b]).all(axis=1)
-                if ntracks[b] >= 2 and valid.sum() >= 2:
-                    err[b] = replicas[valid, b].std(axis=0, ddof=1)
+                for j, den in enumerate(self.denominators):
+                    valid = np.isfinite(replicas[:, b, j])
+                    if np.count_nonzero(tracks[:, b, den]) >= 2 and valid.sum() >= 2:
+                        err[b, j] = replicas[valid, b, j].std(ddof=1)
         return sums[:, 0], ntracks, mean, err
 
 

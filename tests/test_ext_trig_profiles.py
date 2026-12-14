@@ -9,12 +9,27 @@ import h5py
 import numpy as np
 
 from analysis.config import make_settings
-from analysis.ext_trig_profiles import parser, run
+from analysis.ext_trig_profiles import TriggerProfiles, parser, run
 from analysis.segments import build_segments
 from test_t0_comparison import fixture
 
 
 class TriggerProfilesTest(unittest.TestCase):
+    def test_multi_pixel_weighting_and_sparse_bootstrap(self):
+        profile = TriggerProfiles(np.array([0, 1, 2, 3]))
+        for track, counts, t in [(1, [2, 2, 1], .5), (2, [5], .5), (3, [1], .5),
+                                 (1, [1], 1.5), (2, [1, 1], 1.5),
+                                 (1, [2], 2.5), (2, [1], 2.5)]:
+            row = dict(file_id=0, source_event_row=0, track_id=track, nhits=sum(counts), dq=10)
+            profile.add([row], [np.array(counts)], [t])
+        _, _, means, errors = profile.summarize(100, 123)
+        np.testing.assert_allclose(means[:, 5], [1, 0, .5])
+        np.testing.assert_allclose(means[:, 6], [3, np.nan, 2])
+        self.assertAlmostEqual(means[0, 2], means[0, 5]*(means[0, 6]-1))
+        self.assertTrue(np.isfinite(errors[:, :6]).all())
+        self.assertGreater(errors[0, 6], 0)
+        self.assertTrue(np.isnan(errors[1:, 6]).all())
+
     def test_triggered_members_on_wrapped_clock(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -52,7 +67,9 @@ class TriggerProfilesTest(unittest.TestCase):
             out = root/'out'
             manifest = json.loads((out/'manifest.json').read_text())
             self.assertTrue(manifest['segment_table_verified'])
-            self.assertEqual(len(list(out.glob('*.pdf'))), 5)
+            self.assertEqual(len(list(out.glob('*.pdf'))), 7)
+            for name in ['multi_hit_pixels', 'hits_per_multi_hit_pixel']:
+                self.assertTrue((out/(name+'.pdf')).is_file())
             with (out/'event_timing.csv').open() as f:
                 timing = list(csv.DictReader(f))
             self.assertEqual([float(r['earliest_minus_start_ticks']) for r in timing], [-2,-2])

@@ -14,7 +14,17 @@ from .io import code_hashes, file_identity, runtime_versions, write_json
 from .segments import build_segments
 from .selection_hits import PIXEL_KEYS
 from .t0_comparison import METRICS, Profiles, clock_geometry, csv_write, delta
-from .t0_plots import render
+from .t0_plots import MULTI_METRICS, render
+
+
+class TriggerProfiles(Profiles):
+    # Each track/bin holds the original six sums, then M and hits on those M pixels.
+    width = 8
+    denominators = Profiles.denominators + [0, 6]
+
+    def contributions(self, n, q, counts):
+        multi = counts[counts >= 2]
+        return super().contributions(n, q, len(counts)) + [len(multi), multi.sum()]
 
 
 def identity(row):
@@ -94,9 +104,11 @@ def run(args):
     manifest = dict(status='running', settings=vars(args), samples={}, clocks={}, inputs={},
                     reference='Stored FLOW type_lookup EXT_TRIG; earliest associated event trigger '
                               'across IO groups minus 2 CRS ticks; nearest-period unwrap about ts_start.',
-                    estimate='Segment-weighted means; bootstrap whole (file_id, source_event_row, track_id) tracks.')
+                    estimate='Segment means except hits_per_multi_hit_pixel. Bootstrap whole (file_id, source_event_row, track_id) tracks.',
+                    multi_hit_pixels='Mean number of full pixel addresses with >=2 hits per segment, including zeros.',
+                    hits_per_multi_hit_pixel='All hits on those addresses / qualifying pixel-segment instances in the bin, including first hits. Undefined for zero denominator.')
     write_json(out/'manifest.json', manifest)
-    profiles = {kind: Profiles(edges) for kind in ['data', 'mc']}
+    profiles = {kind: TriggerProfiles(edges) for kind in ['data', 'mc']}
     origins = {}
     sources = []
     try:
@@ -149,7 +161,7 @@ def run(args):
                             raise ValueError(f'Invalid pixel address for {kind} {key}')
                         t = np.median(times[indices])
                         medians.append(t)
-                        pixels.append(len(np.unique(hits[PIXEL_KEYS])))
+                        pixels.append(np.unique(hits[PIXEL_KEYS], return_counts=True)[1])
                         pop.writerow([kind, *key, row['track_id'], row['group'].decode(), t,
                                       *[row[k] for k in ('theta','phi','x','y','z')]])
                     profiles[kind].add(rows, pixels, medians)
@@ -161,9 +173,15 @@ def run(args):
             manifest['segment_table_verified'] = True
         for sid, (kind, profile) in enumerate(profiles.items()):
             n, tracks, means, errors = profile.summarize(args.bootstrap_samples, args.bootstrap_seed+sid)
+            metrics = METRICS + MULTI_METRICS
+            totals = np.zeros((args.bins, 3), dtype=np.int64)
+            for track in profile.tracks.values():
+                totals[:, :2] += track[:, 6:8].astype(np.int64)
+                totals[:, 2] += track[:, 6] > 0
             csv_write(out/(kind+'_profiles.csv'), ['low_ticks','high_ticks','segments','tracks'] +
-                      METRICS + [m+'_error' for m in METRICS],
-                      np.column_stack([edges[:-1],edges[1:],n,tracks,means,errors]))
+                      metrics + [m+'_error' for m in metrics] +
+                      ['multi_hit_pixel_instances', 'hits_on_multi_hit_pixels', 'tracks_with_multi_hit_pixels'],
+                      np.column_stack([edges[:-1],edges[1:],n,tracks,means,errors,totals]))
             counts = manifest['samples'][kind]
             for field in ('segments','below_range','above_range','included_segments'):
                 counts[field] = profile.audit[field]

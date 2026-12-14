@@ -55,8 +55,24 @@ Original selection files and segmentation settings supply the deterministic
 membership replay. The code checks member counts and summed charge, then compares
 the full rebuilt segment table field by field to the original. The original table
 stores segment summaries, so individual hit indices are recovered by replay.
-Five PDFs and the two sample profile CSVs use these fixed segments. Each bin
-averages segment values, including the per-segment Q/N ratio. Error columns give
+Seven PDFs and the two sample profile CSVs use these fixed segments. The five
+original profiles average segment values, including the per-segment Q/N ratio.
+Within each segment, count hits by (io_group, io_channel, chip_id, channel_id).
+Let M count addresses with at least two hits and H count all hits on those
+addresses, including the first. Each address is counted anew in each segment.
+
+- `multi_hit_pixels.pdf` shows sum(M) / segments, including segments with M=0.
+- `hits_per_multi_hit_pixel.pdf` shows sum(H) / sum(M), pooling qualifying
+  pixel-segment instances. Empty denominators give NaN. Wherever defined,
+  mean repeats = mean M × (hits per multi-hit pixel − 1).
+
+The CSVs include both means, their errors, and the totals
+`multi_hit_pixel_instances`, `hits_on_multi_hit_pixels`, and
+`tracks_with_multi_hit_pixels`. Each bootstrap draw recomputes the ratios.
+Draws with no qualifying pixels are excluded only for the conditional mean.
+Its contributing tracks must each have at least one qualifying pixel.
+Rerun the EXT_TRIG command to generate the new columns from hit memberships.
+Error columns give
 one standard deviation over 1,000 whole-track bootstrap draws; bins with fewer
 than two contributing tracks have undefined errors.
 
