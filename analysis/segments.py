@@ -54,7 +54,7 @@ def automatic_bounds(source, file_id, margin):
     return {axis:[float(low[i]),float(high[i])] for i,axis in enumerate('xyz')}, 'stored outer detector bounds'
 
 
-def segment_sample(source_path, out, sample_id, config, observer=None):
+def segment_sample(source_path, out, sample_id, config, observer=None, event_filter=None):
     audit = Counter()
     with h5py.File(source_path, 'r') as source:
         if source.attrs.get('schema_version') != '2.0' or source.attrs.get('status') != 'complete':
@@ -77,6 +77,8 @@ def segment_sample(source_path, out, sample_id, config, observer=None):
         # Read the merged file by event ranges, not a full hit-table load.
         for start in range(0, len(source['events/data']), 1000):
             for event in source['events/data'][start:start+1000]:
+                if event_filter is not None and not event_filter(sample_id, event):
+                    continue
                 audit['events'] += 1
                 hits = source['events/hits'][int(event['hit_start']):int(event['hit_stop'])]
                 if np.any(hits['file_id'] != event['file_id']) or np.any(hits['source_event_row'] != event['source_event_row']):
@@ -136,9 +138,10 @@ def segment_sample(source_path, out, sample_id, config, observer=None):
 
 
 
-def build_segments(samples, destination, config, observer=None):
+def build_segments(samples, destination, config, observer=None, event_filter=None):
     """Write one shared table. Samples are (kind, title, input path) tuples.
 
+    Optional event_filter(sample_id, event) limits replay before reading hits.
     Optional observer(part, segment_rows, memberships) receives one accepted
     track/group at a time. Membership indices refer to its filtered hit array.
     """
@@ -152,7 +155,7 @@ def build_segments(samples, destination, config, observer=None):
                            dtype=SEGMENT_DTYPE, chunks=True, compression='gzip')
         for kind, title, path in samples:
             sample_id = 0 if kind == 'data' else 1
-            audit = segment_sample(path, out, sample_id, config, observer=observer)
+            audit = segment_sample(path, out, sample_id, config, observer=observer, event_filter=event_filter)
             out[f'samples/{sample_id}'].attrs['sample_kind'] = kind
             out[f'samples/{sample_id}'].attrs['title'] = title
             records.append(dict(sample_id=sample_id, sample_kind=kind, title=title,
