@@ -148,7 +148,7 @@ def resolve_inputs(root, config, data_label):
     return target, inputs
 
 
-def draw(samples, edges, output, write_png, write_csv=False):
+def draw(samples, edges, output, write_png, write_csv=False, line_style=None):
     fig, ax = plt.subplots(figsize=(9, 5.5))
     try:
         triple = len(samples) == 3 and all(s['kind'] == 'mc' for s in samples.values())
@@ -168,15 +168,17 @@ def draw(samples, edges, output, write_png, write_csv=False):
             if triple:
                 color = ('#0072B2', '#F28E00', '#D62728')[index]
                 ax.stairs(fraction, edges, fill=True, color=color, alpha=.15, linewidth=0, zorder=1)
-                # Stagger the dots so coincident edges show all three colors.
+                # Stagger dotted outlines so coincident edges show all three colors.
+                style = 'solid' if line_style == 'solid' else (index * 1.6, (.1, 4.7))
                 ax.stairs(fraction, edges, color=color, linewidth=1.35, zorder=3,
-                          linestyle=(index * 1.6, (.1, 4.7)), capstyle='round')
+                          linestyle=style, capstyle='round')
                 # StepPatch legend handles discard the round caps on short dashes.
-                ax.plot([], [], color=color, linestyle=':', linewidth=2, dash_capstyle='round', label=legend)
+                ax.plot([], [], color=color, linestyle=line_style or 'dotted', linewidth=2,
+                        dash_capstyle='round', label=legend)
             else:
                 color = '#E69F00' if kind == 'mc' and single_mc else next(colors, None)
                 ax.stairs(fraction, edges, color=color, linewidth=1.4,
-                          linestyle='--' if kind == 'mc' else '-', label=legend)
+                          linestyle=line_style or ('--' if kind == 'mc' else '-'), label=legend)
             save_csv(write_csv, output/f'{safe_name(key)}_delta_t.csv', np.column_stack([edges[:-1], edges[1:], counts, fraction]),
                        delimiter=',', header='bin_low_ticks,bin_high_ticks,count,fraction', comments='')
             print(f'{label}: {sample["audit"]}', flush=True)
@@ -193,7 +195,7 @@ def draw(samples, edges, output, write_png, write_csv=False):
         plt.close(fig)
 
 
-def replot(manifest_path, output, write_png=False):
+def replot(manifest_path, output, write_png=False, line_style=None):
     """Render saved bin counts with the original normalization and overflow totals."""
     manifest = read_json(manifest_path)
     if manifest.get('status') != 'complete':
@@ -204,7 +206,7 @@ def replot(manifest_path, output, write_png=False):
         raise ValueError('Timing histogram counts and edges disagree')
     output = Path(output)
     output.mkdir(parents=True, exist_ok=False)
-    draw(samples, edges, output, write_png)
+    draw(samples, edges, output, write_png, line_style=line_style)
     return output
 
 
@@ -260,6 +262,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument('--replot', type=Path, help='Completed timing manifest.json')
+    parser.add_argument('--line-style', choices=['solid', 'dotted'], help='Override outlines for --replot')
     parser.add_argument('--output-dir', type=Path, help='Fresh directory for --replot')
     source.add_argument('--config', help='paired data/MC or combined multi-sample comparison recipe')
     parser.add_argument('--root')
@@ -271,12 +274,15 @@ def main():
     add_export_arguments(parser)
     args = vars(parser.parse_args())
     manifest = args.pop('replot')
+    line_style = args.pop('line_style')
     output = args.pop('output_dir')
     if manifest is not None:
         if output is None:
             parser.error('--replot requires --output-dir')
-        print('Complete:', replot(manifest, output, args['write_png']))
+        print('Complete:', replot(manifest, output, args['write_png'], line_style))
         return
+    if line_style is not None:
+        parser.error('--line-style requires --replot')
     if not args['root'] or output is not None:
         parser.error('--config requires --root and uses --run-id for output')
     args['config_path'] = args.pop('config')
