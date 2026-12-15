@@ -89,7 +89,7 @@ class TrackOutputWriter:
             meta.attrs['h5py_version'] = h5py.__version__
             for key, value in settings.items():
                 meta.attrs[key] = value
-            for name in ['track_selection_fsd.py', 'efield.py', 'track_output_hdf5.py']:
+            for name in ['track_selection_fsd.py', 'efield.py', 'track_output_hdf5.py', 'selection_presets.py']:
                 path = Path(__file__).with_name(name)
                 meta.attrs[f'{name}_sha256'] = hashlib.sha256(path.read_bytes()).hexdigest()
             for name in ['run_info', 'geometry_info', HITS, 'combined/t0']:
@@ -126,9 +126,9 @@ class TrackOutputWriter:
             self.file['events/hits'].attrs['charge_units'] = 'source FLOW Q/Q_raw units; see copied calibration attributes'
             self.file['events/hits'].attrs['pixel_key'] = 'file_id, source_event_row, io_group, io_channel, chip_id, channel_id'
             self.file['events/hits'].attrs['selected_track_id_unselected'] = -1
-            self.file['events/hits'].attrs['projected_xyz_cm_definition'] = 'Legacy endpoint-line projection, not truth or physical PCA projection; NaN for unselected hits'
-            self.file['tracks/data'].attrs['pca_standardized_definition'] = 'Legacy PCAs(): per-coordinate StandardScaler, retained hits; quality used in final acceptance'
-            self.file['tracks/data'].attrs['pca_physical_definition'] = 'PCA(3) on retained xyz in cm; diagnostic only; axis sign does not indicate travel direction'
+            self.file['events/hits'].attrs['projected_xyz_cm_definition'] = 'Selected endpoint-line projection, not truth or physical PCA projection; NaN for unselected hits'
+            self.file['tracks/data'].attrs['pca_standardized_definition'] = 'Legacy PCAs(): per-coordinate StandardScaler, retained hits; required for A/B'
+            self.file['tracks/data'].attrs['pca_physical_definition'] = 'PCA(3) on retained xyz in cm; mean distance required for C/D; axis sign does not indicate travel direction'
             source_meta = self.file.require_group('sources/0')
             self.file.copy(meta, source_meta, name='metadata')
             source_meta.attrs['status'] = 'incomplete'

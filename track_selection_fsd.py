@@ -1,4 +1,7 @@
-from efield import PCAs, length_track, str2bool
+import scipy
+import sklearn
+from selection_presets import CANDIDATE, VERSION, MAX_MEAN_CM, PRESETS, measure
+from efield import track_hits, PCAs, length_track, str2bool
 import numpy as np
 import h5flow
 import argparse
@@ -23,7 +26,8 @@ pca = PCA(3)
 
 def run(input_file, output_file, is2x2, min_length_cm=DEFAULT_MIN_LENGTH_CM,
         trigger_policy='legacy', max_events=None, geometry_bounds='legacy',
-        dbscan_eps_cm=max_break_dist, max_axis_distance_cm=max_axis_dist):
+        dbscan_eps_cm=max_break_dist, max_axis_distance_cm=max_axis_dist, preset='A'):
+    length_method, quality_method = PRESETS[preset]
     if not np.isfinite(min_length_cm) or min_length_cm <= 0:
         raise ValueError('min_length_cm must be finite and positive')
     if trigger_policy not in {'legacy', 'none', 'iogroup6'}:
@@ -37,7 +41,10 @@ def run(input_file, output_file, is2x2, min_length_cm=DEFAULT_MIN_LENGTH_CM,
         raise ValueError('Spatial cuts must be finite and positive')
     effective_trigger = ('iogroup6' if is2x2 else 'none') if trigger_policy == 'legacy' else trigger_policy
     clustering = DBSCAN(eps=dbscan_eps_cm, metric='euclidean', min_samples=1)
-    settings = dict(pixel_pitch_cm=pixel_pitch, min_size=min_size,
+    settings = dict(preset=preset, selection_version=VERSION, length_method=length_method,
+                    quality_method=quality_method, max_mean_cm=MAX_MEAN_CM,
+                    length_operator='>', sklearn_version=sklearn.__version__, scipy_version=scipy.__version__,
+                    pixel_pitch_cm=pixel_pitch, min_size=min_size,
                     max_relative_spread=max_rel_spread, max_axis_distance_cm=max_axis_distance_cm,
                     dbscan_eps_cm=dbscan_eps_cm, dbscan_min_samples=1,
                     boundary_margin_cm=d, min_quality_standardized=v,
@@ -50,6 +57,10 @@ def run(input_file, output_file, is2x2, min_length_cm=DEFAULT_MIN_LENGTH_CM,
         settings['events_available'] = total_events
         settings['events_requested'] = total_events if max_events is None else min(total_events, max_events)
         with TrackOutputWriter(output_file, input_file, settings) as writer:
+            writer.create("candidates/data", CANDIDATE)
+            writer.file['candidates/data'].attrs['population'] = (
+                'Raw DBSCAN clusters >= min_size. n_clean valid after pass_spread. '
+                'Final measurements and decisions valid after pass_clean. Other fields zero-filled.')
             next_track_id = 0
             events = f_manager["charge/events/data"]
             length_of_file = len(f_manager["charge/events/data"])
@@ -120,6 +131,7 @@ def run(input_file, output_file, is2x2, min_length_cm=DEFAULT_MIN_LENGTH_CM,
                 len_label += len(clust_labels)
 
                 # Loop over the clusters and apply some quality cuts
+                candidates = []
                 for c in np.unique(clust_labels):
                     # Restrict points to the relevant cluster
                     index = np.where(clust_labels == c)[0]
@@ -136,7 +148,12 @@ def run(input_file, output_file, is2x2, min_length_cm=DEFAULT_MIN_LENGTH_CM,
                     axis = decomp.components_[0]
                     var = decomp.explained_variance_
                     rel_spread = np.sqrt((var[1] + var[2])/var[0])
-                    if rel_spread > max_rel_spread:
+                    row = np.zeros((), dtype=CANDIDATE)
+                    candidates.append(row)
+                    row['source_event_row'], row['cluster_id'], row['n_raw'] = i_evt, c, len(index)
+                    row['initial_axis'], row['spread'] = axis, rel_spread
+                    row['pass_spread'] = not (rel_spread > max_rel_spread)
+                    if not row['pass_spread']:
                         continue
 
                     # Project all points on the principal axis, filter out those too far from the main axis
@@ -148,17 +165,20 @@ def run(input_file, output_file, is2x2, min_length_cm=DEFAULT_MIN_LENGTH_CM,
                     q = q[dists < max_axis_distance_cm]
                     t = t[dists < max_axis_distance_cm]
                     iog = iog[dists < max_axis_distance_cm]
-                    if len(points_c) < min_size:
+                    row['n_clean'] = len(points_c)
+                    row['pass_clean'] = len(points_c) >= min_size
+                    if not row['pass_clean']:
                         continue
 
                     # PCA fit of line
                     a, p, output = PCAs(points_c)
-                    l, start, end = length_track(points_c)
-
-                    #if satisfies all criteria now, we output
-                    if np.logical_and(a > v, l > min_length_cm):
-                        # Output-only physical fit: never used to change acceptance.
-                        physical = PCA(3).fit(points_c)
+                    physical = PCA(3).fit(points_c)
+                    endpoints = measure(row, points_c, physical, (a.item(), output['v_dir']),
+                                        length_track(points_c), min_length_cm, v)
+                    if row[preset]:
+                        l, start, end = endpoints[length_method]
+                        if length_method == 'flow':
+                            output['true'] = track_hits(points_c, start, end)
                         physical_var = physical.explained_variance_
                         anode = (min_boundaries[0]-d < np.min(points_c[:,0]) < min_boundaries[0]+d
                                  and max_boundaries[0]-d < np.max(points_c[:,0]) < max_boundaries[0]+d)
@@ -182,6 +202,8 @@ def run(input_file, output_file, is2x2, min_length_cm=DEFAULT_MIN_LENGTH_CM,
                         ))
                         next_track_id += 1
 
+                if candidates:
+                    writer.append('candidates/data', np.asarray(candidates, dtype=CANDIDATE))
                 if selected_tracks:
                     writer.append_event(i_evt, PromptHits_ev, selected_track_id, projected_xyz, selected_tracks)
             print('Done!')
@@ -192,7 +214,7 @@ def run(input_file, output_file, is2x2, min_length_cm=DEFAULT_MIN_LENGTH_CM,
 
 
 if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description='Legacy track selection with charge-splitting HDF5 output.')
+    parser = argparse.ArgumentParser(description='Paired A-D track selection with charge-splitting HDF5 output.')
     parser.add_argument('input_file', type=str, help='input FLOW filename')
     parser.add_argument('output_file', type=str, help='new output HDF5 filename (must not exist)')
     parser.add_argument('is2x2', type=str2bool, help='2x2 (true) or FSD (false)')
@@ -204,10 +226,11 @@ if __name__ == '__main__':
     parser.add_argument('--geometry-bounds', choices=['legacy', 'metadata'], default='legacy')
     parser.add_argument('--dbscan-eps-cm', type=float, default=max_break_dist)
     parser.add_argument('--max-axis-distance-cm', type=float, default=max_axis_dist)
+    parser.add_argument('--preset', choices=PRESETS, default='A')
     args = parser.parse_args()
     run(args.input_file, args.output_file, args.is2x2, args.min_length_cm,
         trigger_policy=args.trigger_policy, max_events=args.max_events,
         geometry_bounds=args.geometry_bounds, dbscan_eps_cm=args.dbscan_eps_cm,
-        max_axis_distance_cm=args.max_axis_distance_cm)
+        max_axis_distance_cm=args.max_axis_distance_cm, preset=args.preset)
     from sample_inventory import refresh_after_selection
     refresh_after_selection(args.output_file)

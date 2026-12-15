@@ -31,6 +31,7 @@ def publish(partial, output):
 
 def plan_merge(inputs):
     schemas, sources, signatures = {}, set(), []
+    policy = None
     for path in inputs:
         signatures.append(signature(path))
         with h5py.File(path, 'r') as f:
@@ -42,7 +43,20 @@ def plan_merge(inputs):
             if source in sources:
                 raise ValueError(f'Duplicate FLOW source: {source}')
             sources.add(source)
-            for name in TABLES:
+            meta = f['sources/0/metadata'].attrs
+            keys = ('preset', 'selection_version', 'min_length_cm', 'max_events', 'is2x2',
+                    'trigger_policy', 'geometry_bounds', 'dbscan_eps_cm', 'max_axis_distance_cm',
+                    'max_mean_cm', 'min_quality_standardized', 'max_relative_spread', 'min_size',
+                    'sklearn_version', 'scipy_version')
+            current = {k: meta.get(k) for k in keys}
+            current.update({k: meta[k] for k in meta if k.endswith('.py_sha256')})
+            if policy is not None and current != policy:
+                raise ValueError(f'Incompatible selection settings or code: {path}')
+            policy = current
+            tables = TABLES
+            if 'selection_version' in meta:
+                tables += ('candidates/data',)
+            for name in tables:
                 dtype = f[name].dtype
                 if 'file_id' not in dtype.names:
                     raise ValueError(f'{path}: missing file_id in {name}')
@@ -64,7 +78,7 @@ def plan_merge(inputs):
     # nonempty schema cannot be expanded with invented field values.
     for path in inputs:
         with h5py.File(path, 'r') as f:
-            for name in TABLES:
+            for name in schemas:
                 if len(f[name]) and f[name].dtype != schemas[name]:
                     raise ValueError(f'Incompatible nonempty schema for {name}: {path}')
     return schemas, signatures
@@ -106,7 +120,7 @@ def merge_outputs(inputs, output, resume=False, chunk_rows=100000):
             out.attrs['status'] = 'incomplete'
             out.attrs['merge_inputs'] = expected
             out.attrs['committed_inputs'] = 0
-            out.attrs['committed_lengths'] = json.dumps({name: 0 for name in TABLES})
+            out.attrs['committed_lengths'] = json.dumps({name: 0 for name in schemas})
             out.create_group('sources')
             meta = out.create_group('metadata')
             meta.attrs['kind'] = 'merged; run/calibration/selection metadata are per source'
@@ -117,7 +131,7 @@ def merge_outputs(inputs, output, resume=False, chunk_rows=100000):
                 out.create_dataset(name, shape=(0,), maxshape=(None,), dtype=dtype,
                                    chunks=True, compression='gzip')
             with h5py.File(inputs[0], 'r') as first:
-                for name in TABLES:
+                for name in schemas:
                     for key, value in first[name].attrs.items():
                         if key != 'available':
                             out[name].attrs[key] = value
@@ -131,9 +145,9 @@ def merge_outputs(inputs, output, resume=False, chunk_rows=100000):
         # but before this marker leaves an entire input to roll back.
         while committed < len(inputs) and str(committed) in out['sources'] and out[f'sources/{committed}'].attrs.get('merge_committed', False):
             committed += 1
-        lengths = ({name: 0 for name in TABLES} if committed == 0 else
+        lengths = ({name: 0 for name in schemas} if committed == 0 else
                    json.loads(out[f'sources/{committed-1}'].attrs['output_stops']))
-        for name in TABLES:
+        for name in schemas:
             if len(out[name]) < lengths[name]:
                 raise ValueError('Output shorter than its committed checkpoint')
             out[name].resize(lengths[name], axis=0)
@@ -146,14 +160,14 @@ def merge_outputs(inputs, output, resume=False, chunk_rows=100000):
         out.flush()
         for file_id in range(committed, len(inputs)):
             with h5py.File(inputs[file_id], 'r') as source:
-                offsets = {name: len(out[name]) for name in TABLES}
+                offsets = {name: len(out[name]) for name in schemas}
                 n_tracks = len(source['tracks/data'])
                 # Schema-2 selector assigns local IDs in row order.
                 for start in range(0, n_tracks, chunk_rows):
                     ids = source['tracks/data'][start:start+chunk_rows]['track_id']
                     if not np.array_equal(ids, np.arange(start, start+len(ids))):
                         raise ValueError('Nonsequential local track IDs')
-                for name in TABLES:
+                for name in schemas:
                     dataset = source[name]
                     if dataset.dtype != schemas[name] and len(dataset):
                         raise ValueError(f'Nonempty incompatible optional table: {name}')
@@ -184,7 +198,7 @@ def merge_outputs(inputs, output, resume=False, chunk_rows=100000):
                 group = out[f'sources/{file_id}']
                 group.attrs['per_input_output'] = str(inputs[file_id])
                 group.attrs['output_starts'] = json.dumps(offsets)
-                stops = {name: len(out[name]) for name in TABLES}
+                stops = {name: len(out[name]) for name in schemas}
                 group.attrs['output_stops'] = json.dumps(stops)
                 # Flush rows and metadata before writing the commit marker.
                 out.flush()

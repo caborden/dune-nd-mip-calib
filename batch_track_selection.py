@@ -1,4 +1,4 @@
-"""Run legacy selection per FLOW file, optionally merging completed outputs.
+"""Run paired selection per FLOW file, optionally merging completed outputs.
 
 Run one batch process per output directory. Parallel workers should use separate
 output directories and feed their completed files to merge_track_outputs.py.
@@ -34,7 +34,11 @@ def valid_output(output, source, is2x2, min_length_cm=29.0, selection_options=No
         if list(f['sources']) != ['0'] or f['sources/0'].attrs.get('status') != 'complete':
             raise ValueError(f'Invalid per-input source metadata: {output}')
         meta = f['sources/0/metadata'].attrs
-        options = dict(trigger_policy='legacy', max_events=None, geometry_bounds='legacy',
+        from selection_presets import VERSION, CANDIDATE
+        if (meta.get('selection_version') != VERSION or 'candidates/data' not in f
+                or f['candidates/data'].dtype != CANDIDATE):
+            raise ValueError(f'Incompatible candidate schema: {output}')
+        options = dict(preset='A', trigger_policy='legacy', max_events=None, geometry_bounds='legacy',
                        dbscan_eps_cm=25 * 0.372, max_axis_distance_cm=3 * 0.372)
         options.update(selection_options or {})
         if options['trigger_policy'] == 'legacy':
@@ -49,7 +53,7 @@ def valid_output(output, source, is2x2, min_length_cm=29.0, selection_options=No
                            ('min_length_cm', min_length_cm)]:
             if meta.get(key) != value:
                 raise ValueError(f'Resume mismatch ({key}): {output}')
-        for name in ['track_selection_fsd.py', 'efield.py', 'track_output_hdf5.py']:
+        for name in ['track_selection_fsd.py', 'efield.py', 'track_output_hdf5.py', 'selection_presets.py']:
             digest = hashlib.sha256(Path(__file__).with_name(name).read_bytes()).hexdigest()
             if meta.get(f'{name}_sha256') != digest:
                 raise ValueError(f'Resume code changed ({name}): {output}; choose a new output directory')
@@ -86,7 +90,7 @@ def run_batch(inputs, output_dir, is2x2=False, resume=False, merged_output=None,
         if (manifest['inputs'] != requested or manifest['is2x2'] != is2x2
                 or manifest.get('min_length_cm') != min_length_cm
                 or manifest.get('selection_options', {}) != selection_options):
-            raise ValueError('Resume input list/order, input size/mtime, detector mode, or selection settings changed')
+            raise ValueError('Resume input list/order, input size/mtime, detector mode, selection settings, or length cut changed')
     else:
         manifest = dict(inputs=requested, is2x2=is2x2, min_length_cm=min_length_cm,
                         status='incomplete', files=[], selection_options=selection_options)
@@ -185,6 +189,7 @@ if __name__ == '__main__':
     parser.add_argument('--geometry-bounds', choices=['legacy', 'metadata'])
     parser.add_argument('--dbscan-eps-cm', type=float)
     parser.add_argument('--max-axis-distance-cm', type=float)
+    parser.add_argument('--preset', choices=list('ABCD'))
     args = parser.parse_args()
     inputs = list(args.inputs)
     for pattern in args.input_glob:
@@ -199,5 +204,5 @@ if __name__ == '__main__':
     run_batch(inputs, args.output_dir, args.is2x2, args.resume, args.merged_output,
               min_length_cm=args.min_length_cm,
               selection_options={key: getattr(args, key) for key in (
-                  'trigger_policy', 'max_events', 'geometry_bounds',
+                  'preset', 'trigger_policy', 'max_events', 'geometry_bounds',
                   'dbscan_eps_cm', 'max_axis_distance_cm') if getattr(args, key) is not None})
