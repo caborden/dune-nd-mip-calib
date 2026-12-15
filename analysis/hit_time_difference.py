@@ -148,6 +148,66 @@ def resolve_inputs(root, config, data_label):
     return target, inputs
 
 
+def draw(samples, edges, output, write_png, write_csv=False):
+    fig, ax = plt.subplots(figsize=(9, 5.5))
+    try:
+        triple = len(samples) == 3 and all(s['kind'] == 'mc' for s in samples.values())
+        items = list(samples.items())
+        if triple:
+            items.sort(key=lambda item: item[1]['label'])
+        colors = iter(['#0072B2', '#009E73', '#CC79A7', '#D55E00', '#56B4E9'])
+        single_mc = sum(s['kind'] == 'mc' for s in samples.values()) == 1
+        for index, (key, sample) in enumerate(items):
+            label, kind = sample['label'], sample['kind']
+            counts = np.asarray(sample['counts'])
+            n = sample['normalization_instances']
+            overflow = sample['audit'].get('pairs_above_range', 0)
+            fraction = counts/n if n else np.zeros(len(counts))
+            legend = (f'{label}: {n:,} instances; {overflow:,} above range'
+                      if n else f'{label}: no two-hit instances')
+            if triple:
+                color = ('#0072B2', '#F28E00', '#D62728')[index]
+                ax.stairs(fraction, edges, fill=True, color=color, alpha=.15, linewidth=0, zorder=1)
+                # Stagger the dots so coincident edges show all three colors.
+                ax.stairs(fraction, edges, color=color, linewidth=1.35, zorder=3,
+                          linestyle=(index * 1.6, (.1, 4.7)), capstyle='round')
+                # StepPatch legend handles discard the round caps on short dashes.
+                ax.plot([], [], color=color, linestyle=':', linewidth=2, dash_capstyle='round', label=legend)
+            else:
+                color = '#E69F00' if kind == 'mc' and single_mc else next(colors, None)
+                ax.stairs(fraction, edges, color=color, linewidth=1.4,
+                          linestyle='--' if kind == 'mc' else '-', label=legend)
+            save_csv(write_csv, output/f'{safe_name(key)}_delta_t.csv', np.column_stack([edges[:-1], edges[1:], counts, fraction]),
+                       delimiter=',', header='bin_low_ticks,bin_high_ticks,count,fraction', comments='')
+            print(f'{label}: {sample["audit"]}', flush=True)
+        ax.set(title='Time separation in pixels with exactly two hits', xlabel='Hit time separation |Δt| [CRS ticks]',
+               ylabel='Fraction of two-hit pixel/event instances', xlim=(edges[0], edges[-1]), ylim=(0, None))
+        ax.legend()
+        ax.grid(axis='y', alpha=.2)
+        fig.text(.5, .02, 'Bin count / all two-hit pixel/event instances, including those outside the displayed range; no bin-width division.',
+                 ha='center', fontsize=8)
+        fig.tight_layout(rect=(0, .06, 1, 1))
+        for ext in figure_extensions(write_png):
+            fig.savefig(output/f'hit_time_difference.{ext}', dpi=180)
+    finally:
+        plt.close(fig)
+
+
+def replot(manifest_path, output, write_png=False):
+    """Render saved bin counts with the original normalization and overflow totals."""
+    manifest = read_json(manifest_path)
+    if manifest.get('status') != 'complete':
+        raise ValueError('Expected a completed timing manifest')
+    edges = np.asarray(manifest['settings']['edges_ticks'])
+    samples = manifest['samples']
+    if not samples or any(len(s['counts']) != len(edges)-1 for s in samples.values()):
+        raise ValueError('Timing histogram counts and edges disagree')
+    output = Path(output)
+    output.mkdir(parents=True, exist_ok=False)
+    draw(samples, edges, output, write_png)
+    return output
+
+
 def run(config_path, root, run_id, bins=200, max_delta_ticks=200., time_field='ts_pps', data_label='Data', write_csv=False, write_png=False):
     if bins < 1 or not np.isfinite(max_delta_ticks) or max_delta_ticks <= 0:
         raise ValueError('Require positive bin count and maximum time difference')
@@ -177,36 +237,11 @@ def run(config_path, root, run_id, bins=200, max_delta_ticks=200., time_field='t
         periods = [sample['crs_ticks'] for sample in samples.values()]
         if not np.allclose(periods, periods[0], rtol=1e-10, atol=0):
             raise ValueError('Data and MC CRS tick periods differ')
-        fig, ax = plt.subplots(figsize=(9, 5.5))
-        try:
-            colors = iter(['#0072B2', '#009E73', '#CC79A7', '#D55E00', '#56B4E9'])
-            for key, label, _, kind in inputs:
-                single_mc = sum(item[3] == 'mc' for item in inputs) == 1
-                color = '#E69F00' if kind == 'mc' and single_mc else next(colors, None)
-                sample = samples[key]
-                sample.update(label=label, kind=kind)
-                counts = sample['counts']
-                n = sample['audit'].get('pixels_two_hits', 0)
-                sample['normalization_instances'] = n
-                overflow = sample['audit'].get('pairs_above_range', 0)
-                fraction = counts/n if n else np.zeros(len(counts))
-                ax.stairs(fraction, edges, color=color, linewidth=1.4,
-                          linestyle='--' if kind == 'mc' else '-',
-                          label=f'{label}: {n:,} instances; {overflow:,} above range' if n else f'{label}: no two-hit instances')
-                save_csv(write_csv, output/f'{key}_delta_t.csv', np.column_stack([edges[:-1], edges[1:], counts, fraction]),
-                           delimiter=',', header='bin_low_ticks,bin_high_ticks,count,fraction', comments='')
-                print(f'{label}: {sample["audit"]}', flush=True)
-            ax.set(title='Time separation in pixels with exactly two hits', xlabel='Hit time separation |Δt| [CRS ticks]',
-                   ylabel='Fraction of two-hit pixel/event instances', xlim=(0, max_delta_ticks), ylim=(0, None))
-            ax.legend()
-            ax.grid(axis='y', alpha=.2)
-            fig.text(.5, .02, 'Bin count / all two-hit pixel/event instances, including those outside the displayed range; no bin-width division.',
-                     ha='center', fontsize=8)
-            fig.tight_layout(rect=(0, .06, 1, 1))
-            for ext in figure_extensions(write_png):
-                fig.savefig(output/f'hit_time_difference.{ext}', dpi=180)
-        finally:
-            plt.close(fig)
+        for key, label, _, kind in inputs:
+            sample = samples[key]
+            sample.update(label=label, kind=kind,
+                          normalization_instances=sample['audit'].get('pixels_two_hits', 0))
+        draw(samples, edges, output, write_png, write_csv)
         if identities != {key: file_identity(path) for key, _, path, _ in inputs}:
             raise ValueError('Input changed during analysis')
         manifest.update(status='complete', elapsed_seconds=time.monotonic()-start,
@@ -223,8 +258,11 @@ def run(config_path, root, run_id, bins=200, max_delta_ticks=200., time_field='t
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--config', required=True, help='paired data/MC or combined multi-sample comparison recipe')
-    parser.add_argument('--root', required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument('--replot', type=Path, help='Completed timing manifest.json')
+    parser.add_argument('--output-dir', type=Path, help='Fresh directory for --replot')
+    source.add_argument('--config', help='paired data/MC or combined multi-sample comparison recipe')
+    parser.add_argument('--root')
     parser.add_argument('--run-id', default='hit-timing-001')
     parser.add_argument('--bins', type=int, default=200)
     parser.add_argument('--max-delta-ticks', type=float, default=200.)
@@ -232,6 +270,15 @@ def main():
     parser.add_argument('--data-label', default='Data')
     add_export_arguments(parser)
     args = vars(parser.parse_args())
+    manifest = args.pop('replot')
+    output = args.pop('output_dir')
+    if manifest is not None:
+        if output is None:
+            parser.error('--replot requires --output-dir')
+        print('Complete:', replot(manifest, output, args['write_png']))
+        return
+    if not args['root'] or output is not None:
+        parser.error('--config requires --root and uses --run-id for output')
     args['config_path'] = args.pop('config')
     print('Complete:', run(**args))
 
