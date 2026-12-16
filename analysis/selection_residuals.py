@@ -121,7 +121,9 @@ class Endpoints:
             # DBSCAN labels depend on manager order, which may differ from reference order.
             hits = self.source['charge/events', 'charge/calib_prompt_hits', event][0]
             xyz = np.column_stack([hits[k].data for k in 'xyz'])
-            self.xyz = xyz[~np.isnan(xyz).any(axis=1)]
+            valid = ~np.isnan(xyz).any(axis=1)
+            self.xyz = xyz[valid]
+            self.hit_ids = hits["id"].data[valid]
             self.labels = DBSCAN(eps=EXPECTED['dbscan_eps_cm'], min_samples=1).fit_predict(self.xyz)
             self.event = event
         raw = self.xyz[self.labels == cluster]
@@ -129,7 +131,10 @@ class Endpoints:
             raise ValueError(f'Cluster size mismatch at {file_id}/{event}/{cluster}')
         axis = r['initial_axis'].astype(raw.dtype)
         dist = np.linalg.norm(np.cross(raw-raw.mean(axis=0), axis), axis=1)
-        clean = raw[dist < EXPECTED['max_axis_distance_cm']]
+        keep = dist < EXPECTED['max_axis_distance_cm']
+        clean = raw[keep]
+        self.raw_ids = self.hit_ids[self.labels == cluster]
+        self.clean_ids = self.raw_ids[keep]
         if (len(clean) != r['n_clean'] or len(np.unique(clean[:, 1])) != r['rows']
                 or not np.allclose(np.ptp(clean, axis=0), r['span_cm'], atol=.0001, rtol=0)
                 or not np.isclose(diameter(clean)[0], r['flow_cm'], atol=.0001, rtol=0)):
